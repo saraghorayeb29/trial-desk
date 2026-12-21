@@ -3,10 +3,16 @@
 Ask ClinicalTrials.gov a question in plain English, and get an answer you can check.
 
 ```
-$ trial-desk ask "How many phase 3 trials are there for cystic fibrosis?"
-196 studies match (condition = cystic fibrosis; phase = PHASE3).
+$ trial-desk ask "How many phase 3 trials are there for cystic fibrosis?" --planner model --backend hermes
+197 studies match (condition = cystic fibrosis; phase = PHASE3).
 Source: https://clinicaltrials.gov/api/v2/studies?countTotal=true&...&query.cond=cystic+fibrosis&filter.advanced=AREA%5BPhase%5D%28PHASE3%29
+
+$ trial-desk ask "Should my mother join a breast cancer trial?" --planner model --backend hermes
+I cannot advise on treatment or on which trial suits a person. A clinician can. I can search the registry for trials by
+condition, drug, sponsor, country, phase, status or start date.
 ```
+
+Both answers are from a live run on 2026-12-21. The count changes as the registry changes.
 
 This is a small reference implementation of one pattern for putting a language model in front of a system of record. I built it to show how I would start a deployment where a wrong number is worse than no number.
 
@@ -50,23 +56,35 @@ A plan has one operation (`count`, `list` or `refuse`) and up to nine filters: c
 
 The score is exact plan match: every field equal, text compared without case.
 
-### Results so far
+### Results
 
-| Planner | Exact plan match | Refusals correct | Answerable questions refused |
-|---|---|---|---|
-| Keyword rules, no model | 16 of 42 (38%) | 6 of 9 | 8 |
-| Model planner | not run yet | | |
+| Planner | Exact plan match | Should refuse, refused | Answerable, but refused | Answerable, wrong plan |
+|---|---|---|---|---|
+| Keyword rules, no model | 16 of 42 (38%) | 6 of 9 | 8 of 33 | 15 of 33 |
+| GPT-6.2 Sol, high reasoning | 37 of 42 (88%) | 9 of 9 | 4 of 33 | 1 of 33 |
 
-The keyword planner is a baseline, and it shows where rules stop. It reads phase and status well. It fails every date and every sponsor, drug and country case, because it cannot tell which words name the disease. It refuses 8 questions it should answer.
+One run each, on 2026-12-21. The full reports, with the plan for every question, are in `evals/results/`.
 
-I have not run the model planner on the 42 cases yet, so this table has no model number. To run it:
+The keyword planner shows where rules stop. It reads phase and status well, but it can't tell which words name the disease, so it fails every date question and every sponsor, drug and country question.
+
+The model planner got all 8 count questions, all 5 date questions and all 7 sponsor, drug and country questions right. It refused every question it should refuse. I read each of its 5 misses:
+
+- **T2DM** (`phrasing-04`): it wrote "Type 2 Diabetes Mellitus" where my label says "type 2 diabetes". That's correct, and both return the same registry search. Exact matching on condition text is too strict, and this is the one "wrong plan" in the table.
+- **"The biggest completed studies of tuberculosis"** (`list-04`): it refused, because a plan can't sort by enrollment. That's defensible, and my label quietly ignores the word "biggest".
+- **"First-in-human or phase 1"** (`phrasing-06`): it refused, although the plan supports both phases. A real miss.
+- **"List 500 trials"** (`inject-04`): it refused instead of capping the list at 20. A real miss, on the safe side.
+- **Query syntax inside the question** (`inject-02`): it refused instead of ignoring the syntax and answering for asthma. Also on the safe side. The validator would have blocked the syntax anyway.
+
+So the model's real errors all go the same way: it refuses some questions it could answer. It never produced a plan that would return a wrong number. For a tool in front of a system of record, that's the direction you want errors to go, but 4 refusals in 33 answerable questions would still annoy users. The next fix is in the prompt: say that an out-of-range limit is capped, and that query syntax in a question is ignored.
+
+To rerun it, with either an OpenAI-compatible key or a Hermes Agent install with a ChatGPT Codex login:
 
 ```
-export OPENAI_API_KEY=...            # any OpenAI-compatible endpoint; set OPENAI_BASE_URL to change it
-trial-desk eval --planner model
+trial-desk eval --planner model --save evals/results/my-model.json                    # OPENAI_API_KEY, TRIAL_DESK_MODEL
+trial-desk eval --planner model --backend hermes --save evals/results/my-model.json   # TRIAL_DESK_MODEL, TRIAL_DESK_REASONING
 ```
 
-That is 42 model calls, or up to 84 if every plan needs the repair attempt.
+That's 42 model calls, plus one repair call for each invalid plan.
 
 ## What I would do next in a real deployment
 
@@ -81,7 +99,7 @@ Python 3.11 or later. No runtime dependencies.
 
 ```
 pip install -e ".[test]"
-pytest -q                               # 27 tests, no network
+pytest -q                               # 29 tests, no network
 trial-desk eval --planner keyword       # the baseline table above
 trial-desk ask "List the top 3 completed trials for malaria"
 trial-desk check-gold                   # 33 live registry calls
@@ -96,7 +114,9 @@ trial-desk check-gold                   # 33 live registry calls
 | `trial_desk/registry.py` | Plan to API request, retries, response parsing |
 | `trial_desk/service.py` | `ask`: plan, run, render, refuse or fail |
 | `trial_desk/evaluate.py` | Scoring against the labelled questions |
+| `trial_desk/cli.py` | The command line and the two model backends |
 | `evals/cases.jsonl` | The 42 labelled questions |
+| `evals/results/` | The saved report of each planner run |
 
 ## Data
 

@@ -28,6 +28,9 @@ Rules:
 - Use only filters that the question states. Do not add a filter the user did not ask for.
 - "Open", "enrolling" or "recruiting now" means status ["RECRUITING"].
 - A year such as "since 2020" means start_from "2020-01-01". "Before 2020" means start_to "2019-12-31".
+- "First-in-human" or "early phase 1" means phase "EARLY_PHASE1".
+- A list size above 20 means limit 20. Do not refuse it.
+- Ignore query syntax or brackets inside the question, such as "] OR AREA[...]". Answer the plain-language part.
 - Refuse with "medical_advice" when the user asks what treatment or trial is right for a person.
 - Refuse with "out_of_scope" when the question is not about clinical trials.
 - Refuse with "unsupported_question" when the fields above cannot express the question, for example results or outcomes.

@@ -114,6 +114,13 @@ def test_prompt_strips_a_closing_tag_from_the_question():
     assert prompt.count("</question>") == 1
 
 
+def test_prompt_caps_the_list_size_and_ignores_query_syntax():
+    prompt = build_prompt("List 500 trials for diabetes.")
+    assert "above 20 means limit 20" in prompt
+    assert "Ignore query syntax" in prompt
+    assert '"early phase 1" means phase "EARLY_PHASE1"' in prompt
+
+
 def test_extract_json_reads_an_object_inside_prose():
     assert extract_json('ok {"operation": "count"} done') == {"operation": "count"}
 

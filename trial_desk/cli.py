@@ -2,8 +2,11 @@
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
 import urllib.request
+from pathlib import Path
 
 from .evaluate import evaluate, format_report, load_cases
 from .planner import keyword_planner, model_planner
@@ -24,8 +27,24 @@ def chat_completions(prompt: str) -> str:
         return json.load(response)["choices"][0]["message"]["content"]
 
 
-def get_planner(name: str):
-    return keyword_planner if name == "keyword" else model_planner(chat_completions)
+def hermes_codex(prompt: str) -> str:
+    """Call a model through Hermes Agent and a ChatGPT Codex login, one fresh session per call with memory and rules off."""
+    command = ["hermes", "chat", "-Q", "--safe-mode", "--provider", "openai-codex", "--source", "tool", "--max-turns", "1",
+               "-t", "clarify", "--reasoning", os.environ.get("TRIAL_DESK_REASONING", "high"),
+               "-m", os.environ.get("TRIAL_DESK_MODEL", "gpt-6.2-sol"), "--query-file", "-"]
+    for attempt in (1, 2):
+        done = subprocess.run(command, input=prompt, capture_output=True, text=True, timeout=300)
+        if done.returncode == 0:
+            break
+        if attempt == 2:
+            raise RuntimeError(done.stderr.strip()[-300:] or f"hermes exited {done.returncode}")
+    return re.sub(r"\n*session_id: \S+\s*$", "", done.stdout.strip())
+
+
+def get_planner(name: str, backend: str = "openai"):
+    if name == "keyword":
+        return keyword_planner
+    return model_planner(hermes_codex if backend == "hermes" else chat_completions)
 
 
 def main(argv=None) -> int:
@@ -36,20 +55,26 @@ def main(argv=None) -> int:
         p = sub.add_parser(name, help=text)
         if name != "check-gold":
             p.add_argument("--planner", choices=("keyword", "model"), default="keyword")
+            p.add_argument("--backend", choices=("openai", "hermes"), default="openai",
+                           help="model call for --planner model: an OpenAI-compatible API key, or Hermes Agent with a Codex login")
         if name == "ask":
             p.add_argument("question")
             p.add_argument("--show-plan", action="store_true")
         if name == "eval":
             p.add_argument("--json", action="store_true", help="print the full report as JSON")
+            p.add_argument("--save", type=Path, help="also write the full report as JSON to this file")
     args = parser.parse_args(argv)
     if args.command == "ask":
-        answer = ask(args.question, get_planner(args.planner))
+        answer = ask(args.question, get_planner(args.planner, args.backend))
         if args.show_plan and answer.plan:
             print(json.dumps(answer.plan.to_dict(), indent=2))
         print(answer.text)
         return 0 if answer.outcome != "failed" else 1
     if args.command == "eval":
-        report = evaluate(get_planner(args.planner), load_cases())
+        report = evaluate(get_planner(args.planner, args.backend), load_cases())
+        if args.save:
+            args.save.parent.mkdir(parents=True, exist_ok=True)
+            args.save.write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps(report, indent=2) if args.json else format_report(args.planner, report))
         return 0
     failures = 0

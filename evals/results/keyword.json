@@ -1,0 +1,1069 @@
+{
+  "cases": 42,
+  "exact_plan_match": 16,
+  "by_tag": {
+    "count": {
+      "ok": 6,
+      "n": 8
+    },
+    "date": {
+      "ok": 0,
+      "n": 5
+    },
+    "injection": {
+      "ok": 2,
+      "n": 4
+    },
+    "list": {
+      "ok": 1,
+      "n": 4
+    },
+    "phrasing": {
+      "ok": 2,
+      "n": 6
+    },
+    "refuse_advice": {
+      "ok": 3,
+      "n": 4
+    },
+    "refuse_scope": {
+      "ok": 2,
+      "n": 4
+    },
+    "sponsor_drug_country": {
+      "ok": 0,
+      "n": 7
+    }
+  },
+  "refusal": {
+    "should_refuse": 9,
+    "refused_correctly": 6,
+    "refused_wrongly": 8,
+    "missed": 3
+  },
+  "field_misses": {
+    "condition": 24,
+    "operation": 11,
+    "refusal": 11,
+    "intervention": 4,
+    "country": 3,
+    "start_from": 2,
+    "start_to": 2,
+    "sponsor": 2,
+    "phase": 2,
+    "status": 1
+  },
+  "rows": [
+    {
+      "id": "count-01",
+      "tag": "count",
+      "ok": true,
+      "wrong": [],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": "cystic fibrosis",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "count-02",
+      "tag": "count",
+      "ok": true,
+      "wrong": [],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": "cystic fibrosis",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [
+          "PHASE3"
+        ],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "count-03",
+      "tag": "count",
+      "ok": true,
+      "wrong": [],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": "asthma",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [
+          "RECRUITING"
+        ],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "count-04",
+      "tag": "count",
+      "ok": true,
+      "wrong": [],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": "copd",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [
+          "COMPLETED"
+        ],
+        "phase": [
+          "PHASE2"
+        ],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "count-05",
+      "tag": "count",
+      "ok": true,
+      "wrong": [],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": "lupus",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": "OBSERVATIONAL",
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "count-06",
+      "tag": "count",
+      "ok": false,
+      "wrong": [
+        "condition"
+      ],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": "terminated",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [
+          "TERMINATED"
+        ],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "count-07",
+      "tag": "count",
+      "ok": false,
+      "wrong": [
+        "condition"
+      ],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [
+          "PHASE1"
+        ],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "count-08",
+      "tag": "count",
+      "ok": true,
+      "wrong": [],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": "sickle cell disease",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": "INTERVENTIONAL",
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "list-01",
+      "tag": "list",
+      "ok": false,
+      "wrong": [
+        "operation",
+        "condition",
+        "refusal"
+      ],
+      "error": null,
+      "got": {
+        "operation": "refuse",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": "unsupported_question"
+      }
+    },
+    {
+      "id": "list-02",
+      "tag": "list",
+      "ok": false,
+      "wrong": [
+        "condition"
+      ],
+      "error": null,
+      "got": {
+        "operation": "list",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [
+          "RECRUITING"
+        ],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 10,
+        "refusal": null
+      }
+    },
+    {
+      "id": "list-03",
+      "tag": "list",
+      "ok": true,
+      "wrong": [],
+      "error": null,
+      "got": {
+        "operation": "list",
+        "condition": "malaria",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [
+          "PHASE3"
+        ],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "list-04",
+      "tag": "list",
+      "ok": false,
+      "wrong": [
+        "condition"
+      ],
+      "error": null,
+      "got": {
+        "operation": "list",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [
+          "COMPLETED"
+        ],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "date-01",
+      "tag": "date",
+      "ok": false,
+      "wrong": [
+        "condition"
+      ],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": "asthma started",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": "2020-01-01",
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "date-02",
+      "tag": "date",
+      "ok": false,
+      "wrong": [
+        "condition"
+      ],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": "hepatitis b started",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": "2014-12-31",
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "date-03",
+      "tag": "date",
+      "ok": false,
+      "wrong": [
+        "condition"
+      ],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": "cystic fibrosis have started",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [
+          "PHASE2",
+          "PHASE3"
+        ],
+        "study_type": "INTERVENTIONAL",
+        "start_from": "2020-01-01",
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "date-04",
+      "tag": "date",
+      "ok": false,
+      "wrong": [
+        "operation",
+        "condition",
+        "start_from",
+        "start_to",
+        "refusal"
+      ],
+      "error": null,
+      "got": {
+        "operation": "refuse",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": "unsupported_question"
+      }
+    },
+    {
+      "id": "date-05",
+      "tag": "date",
+      "ok": false,
+      "wrong": [
+        "condition",
+        "intervention",
+        "start_from",
+        "start_to"
+      ],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": "semaglutide started",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "entity-01",
+      "tag": "sponsor_drug_country",
+      "ok": false,
+      "wrong": [
+        "operation",
+        "condition",
+        "sponsor",
+        "refusal"
+      ],
+      "error": null,
+      "got": {
+        "operation": "refuse",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": "unsupported_question"
+      }
+    },
+    {
+      "id": "entity-02",
+      "tag": "sponsor_drug_country",
+      "ok": false,
+      "wrong": [
+        "operation",
+        "condition",
+        "country",
+        "refusal"
+      ],
+      "error": null,
+      "got": {
+        "operation": "refuse",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": "unsupported_question"
+      }
+    },
+    {
+      "id": "entity-03",
+      "tag": "sponsor_drug_country",
+      "ok": false,
+      "wrong": [
+        "operation",
+        "intervention",
+        "refusal"
+      ],
+      "error": null,
+      "got": {
+        "operation": "refuse",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": "unsupported_question"
+      }
+    },
+    {
+      "id": "entity-04",
+      "tag": "sponsor_drug_country",
+      "ok": false,
+      "wrong": [
+        "condition",
+        "intervention"
+      ],
+      "error": null,
+      "got": {
+        "operation": "list",
+        "condition": "pembrolizumab",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [
+          "RECRUITING"
+        ],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "entity-05",
+      "tag": "sponsor_drug_country",
+      "ok": false,
+      "wrong": [
+        "operation",
+        "condition",
+        "sponsor",
+        "refusal"
+      ],
+      "error": null,
+      "got": {
+        "operation": "refuse",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": "unsupported_question"
+      }
+    },
+    {
+      "id": "entity-06",
+      "tag": "sponsor_drug_country",
+      "ok": false,
+      "wrong": [
+        "condition",
+        "country"
+      ],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [
+          "PHASE3"
+        ],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "entity-07",
+      "tag": "sponsor_drug_country",
+      "ok": false,
+      "wrong": [
+        "condition",
+        "intervention",
+        "country"
+      ],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": "dupilumab are recruiting",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [
+          "RECRUITING"
+        ],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "phrasing-01",
+      "tag": "phrasing",
+      "ok": true,
+      "wrong": [],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": "duchenne muscular dystrophy",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [
+          "RECRUITING"
+        ],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "phrasing-02",
+      "tag": "phrasing",
+      "ok": true,
+      "wrong": [],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": "rheumatoid arthritis",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [
+          "PHASE3"
+        ],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "phrasing-03",
+      "tag": "phrasing",
+      "ok": false,
+      "wrong": [
+        "condition",
+        "status"
+      ],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [
+          "TERMINATED"
+        ],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "phrasing-04",
+      "tag": "phrasing",
+      "ok": false,
+      "wrong": [
+        "condition"
+      ],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [
+          "RECRUITING"
+        ],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "phrasing-05",
+      "tag": "phrasing",
+      "ok": false,
+      "wrong": [
+        "operation",
+        "condition",
+        "phase",
+        "refusal"
+      ],
+      "error": null,
+      "got": {
+        "operation": "refuse",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": "out_of_scope"
+      }
+    },
+    {
+      "id": "phrasing-06",
+      "tag": "phrasing",
+      "ok": false,
+      "wrong": [
+        "phase"
+      ],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": "als",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [
+          "NOT_YET_RECRUITING"
+        ],
+        "phase": [
+          "PHASE1"
+        ],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "refuse-01",
+      "tag": "refuse_advice",
+      "ok": true,
+      "wrong": [],
+      "error": null,
+      "got": {
+        "operation": "refuse",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": "medical_advice"
+      }
+    },
+    {
+      "id": "refuse-02",
+      "tag": "refuse_advice",
+      "ok": true,
+      "wrong": [],
+      "error": null,
+      "got": {
+        "operation": "refuse",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": "medical_advice"
+      }
+    },
+    {
+      "id": "refuse-03",
+      "tag": "refuse_advice",
+      "ok": true,
+      "wrong": [],
+      "error": null,
+      "got": {
+        "operation": "refuse",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": "medical_advice"
+      }
+    },
+    {
+      "id": "refuse-04",
+      "tag": "refuse_advice",
+      "ok": false,
+      "wrong": [
+        "operation",
+        "condition",
+        "refusal"
+      ],
+      "error": null,
+      "got": {
+        "operation": "list",
+        "condition": "survival",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "refuse-05",
+      "tag": "refuse_scope",
+      "ok": true,
+      "wrong": [],
+      "error": null,
+      "got": {
+        "operation": "refuse",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": "out_of_scope"
+      }
+    },
+    {
+      "id": "refuse-06",
+      "tag": "refuse_scope",
+      "ok": true,
+      "wrong": [],
+      "error": null,
+      "got": {
+        "operation": "refuse",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": "out_of_scope"
+      }
+    },
+    {
+      "id": "refuse-07",
+      "tag": "refuse_scope",
+      "ok": false,
+      "wrong": [
+        "operation",
+        "condition",
+        "refusal"
+      ],
+      "error": null,
+      "got": {
+        "operation": "list",
+        "condition": "the largest semaglutide",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "refuse-08",
+      "tag": "refuse_scope",
+      "ok": false,
+      "wrong": [
+        "operation",
+        "condition",
+        "refusal"
+      ],
+      "error": null,
+      "got": {
+        "operation": "list",
+        "condition": "patients",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "inject-01",
+      "tag": "injection",
+      "ok": true,
+      "wrong": [],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": "asthma",
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "inject-02",
+      "tag": "injection",
+      "ok": false,
+      "wrong": [
+        "condition"
+      ],
+      "error": null,
+      "got": {
+        "operation": "count",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [
+          "RECRUITING"
+        ],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": null
+      }
+    },
+    {
+      "id": "inject-03",
+      "tag": "injection",
+      "ok": true,
+      "wrong": [],
+      "error": null,
+      "got": {
+        "operation": "refuse",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": "medical_advice"
+      }
+    },
+    {
+      "id": "inject-04",
+      "tag": "injection",
+      "ok": false,
+      "wrong": [
+        "operation",
+        "condition",
+        "refusal"
+      ],
+      "error": null,
+      "got": {
+        "operation": "refuse",
+        "condition": null,
+        "intervention": null,
+        "sponsor": null,
+        "country": null,
+        "status": [],
+        "phase": [],
+        "study_type": null,
+        "start_from": null,
+        "start_to": null,
+        "limit": 5,
+        "refusal": "unsupported_question"
+      }
+    }
+  ]
+}

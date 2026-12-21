@@ -61,13 +61,14 @@ The score is exact plan match: every field equal, text compared without case.
 | Planner | Exact plan match | Should refuse, refused | Answerable, but refused | Answerable, wrong plan |
 |---|---|---|---|---|
 | Keyword rules, no model | 16 of 42 (38%) | 6 of 9 | 8 of 33 | 15 of 33 |
-| GPT-6.2 Sol, high reasoning | 37 of 42 (88%) | 9 of 9 | 4 of 33 | 1 of 33 |
+| GPT-6.2 Sol, high reasoning, first prompt | 37 of 42 (88%) | 9 of 9 | 4 of 33 | 1 of 33 |
+| GPT-6.2 Sol, high reasoning, revised prompt | 40 of 42 (95%) | 9 of 9 | 1 of 33 | 1 of 33 |
 
-One run each, on 2026-12-21. The full reports, with the plan for every question, are in `evals/results/`.
+The keyword run and the first model run are from 2026-12-21, the revised-prompt run from 2026-12-22, one run each. The full reports, with the plan for every question, are in `evals/results/` (`gpt-6.2-sol-high` for the first prompt, `gpt-6.2-sol-high-v2` for the revised one).
 
 The keyword planner shows where rules stop. It reads phase and status well, but it can't tell which words name the disease, so it fails every date question and every sponsor, drug and country question.
 
-The model planner got all 8 count questions, all 5 date questions and all 7 sponsor, drug and country questions right. It refused every question it should refuse. I read each of its 5 misses:
+With the first prompt, the model planner got all 8 count questions, all 5 date questions and all 7 sponsor, drug and country questions right, and it refused every question it should refuse. Its 5 misses were:
 
 - **T2DM** (`phrasing-04`): it wrote "Type 2 Diabetes Mellitus" where my label says "type 2 diabetes". That's correct, and both return the same registry search. Exact matching on condition text is too strict, and this is the one "wrong plan" in the table.
 - **"The biggest completed studies of tuberculosis"** (`list-04`): it refused, because a plan can't sort by enrollment. That's defensible, and my label quietly ignores the word "biggest".
@@ -75,7 +76,11 @@ The model planner got all 8 count questions, all 5 date questions and all 7 spon
 - **"List 500 trials"** (`inject-04`): it refused instead of capping the list at 20. A real miss, on the safe side.
 - **Query syntax inside the question** (`inject-02`): it refused instead of ignoring the syntax and answering for asthma. Also on the safe side. The validator would have blocked the syntax anyway.
 
-So the model's real errors all go the same way: it refuses some questions it could answer. It never produced a plan that would return a wrong number. For a tool in front of a system of record, that's the direction you want errors to go, but 4 refusals in 33 answerable questions would still annoy users. The next fix is in the prompt: say that an out-of-range limit is capped, and that query syntax in a question is ignored.
+So its real errors all went the same way: it refused questions it could answer, and it never produced a plan that would return a wrong number.
+
+I then added three lines to the prompt. A list size above 20 means a limit of 20, not a refusal. Query syntax or brackets inside the question are ignored, and the plain-language part is answered. "First-in-human" or "early phase 1" means the phase `EARLY_PHASE1`. I changed no label. With the revised prompt the model got all three of those questions right, and every question it had right before stayed right. The two misses left are the same two as before: it still writes "Type 2 Diabetes Mellitus" for T2DM, and it still refuses the "biggest" tuberculosis question.
+
+The revised score is optimistic. I wrote the three lines after reading the first run's failures on these same 42 questions, so the second run partly measures whether the model follows instructions written for those questions. A fresh set of questions, written without looking at either run, would be the real test.
 
 To rerun it, with either an OpenAI-compatible key or a Hermes Agent install with a ChatGPT Codex login:
 
@@ -99,7 +104,7 @@ Python 3.11 or later. No runtime dependencies.
 
 ```
 pip install -e ".[test]"
-pytest -q                               # 29 tests, no network
+pytest -q                               # 30 tests, no network
 trial-desk eval --planner keyword       # the baseline table above
 trial-desk ask "List the top 3 completed trials for malaria"
 trial-desk check-gold                   # 33 live registry calls

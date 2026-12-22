@@ -1,0 +1,45 @@
+{"id": "g-012", "version": 0, "problem": "the sampled condition is a procedure, topic or lab term, so a question cannot show which filter it belongs to", "new_plan": "spare-01"}
+{"id": "g-014", "version": 0, "problem": "the sampled condition is a procedure, topic or lab term, so a question cannot show which filter it belongs to", "new_plan": "spare-02"}
+{"id": "g-025", "version": 0, "problem": "the sampled condition is a procedure, topic or lab term, so a question cannot show which filter it belongs to", "new_plan": "spare-03"}
+{"id": "g-050", "version": 0, "problem": "the sampled condition is a procedure, topic or lab term, so a question cannot show which filter it belongs to", "new_plan": "spare-04"}
+{"id": "g-060", "version": 0, "problem": "the sampled condition is a procedure, topic or lab term, so a question cannot show which filter it belongs to", "new_plan": "spare-05"}
+{"id": "g-072", "version": 0, "problem": "the sampled condition is a procedure, topic or lab term, so a question cannot show which filter it belongs to", "new_plan": "spare-06"}
+{"id": "g-083", "version": 0, "problem": "the sampled condition is a procedure, topic or lab term, so a question cannot show which filter it belongs to", "new_plan": "spare-07"}
+{"id": "g-095", "version": 0, "problem": "the source record spells the term in a way nobody would type, so a normal question would not mean this search", "new_plan": "spare-08"}
+{"id": "g-109", "version": 0, "problem": "the sampled condition is a procedure, topic or lab term, so a question cannot show which filter it belongs to", "new_plan": "spare-09"}
+{"id": "g-137", "version": 0, "problem": "the source record spells the term in a way nobody would type, so a normal question would not mean this search", "new_plan": "spare-10"}
+{"id": "g-144", "version": 0, "problem": "the sampled condition is a procedure, topic or lab term, so a question cannot show which filter it belongs to", "new_plan": "spare-11"}
+{"id": "g-174", "version": 0, "problem": "the sampled condition is a procedure, topic or lab term, so a question cannot show which filter it belongs to", "new_plan": "spare-13"}
+{"id": "g-191", "version": 0, "problem": "the source record spells the term in a way nobody would type, so a normal question would not mean this search", "new_plan": "spare-14"}
+{"id": "g-194", "version": 0, "problem": "the sampled condition is a procedure, topic or lab term, so a question cannot show which filter it belongs to", "new_plan": "spare-15"}
+{"id": "g-206", "version": 0, "problem": "the sampled condition is a procedure, topic or lab term, so a question cannot show which filter it belongs to", "new_plan": "spare-16"}
+{"id": "g-211", "version": 0, "problem": "the source record spells the term in a way nobody would type, so a normal question would not mean this search", "new_plan": "spare-17"}
+{"id": "g-217", "version": 0, "problem": "the condition names two diseases, so the question could be read as either or both", "new_plan": "spare-18"}
+{"id": "g-228", "version": 0, "problem": "the sampled condition is a procedure, topic or lab term, so a question cannot show which filter it belongs to", "new_plan": "spare-19"}
+{"id": "g-031", "version": 1, "problem": "The question names the disease differently from the filter, and the registry returns a different count for that name. Use the filter's own name, \"Crohn Disease\"."}
+{"id": "g-041", "version": 1, "problem": "The question names the disease differently from the filter, and the registry returns a different count for that name. Use the filter's own name, \"Stage IIB Prostate Cancer\"."}
+{"id": "g-050", "version": 1, "problem": "The question names the disease differently from the filter, and the registry returns a different count for that name. Use the filter's own name, \"Hypotension\"."}
+{"id": "g-067", "version": 1, "problem": "The question names the disease differently from the filter, and the registry returns a different count for that name. Use the filter's own name, \"Gastrointestinal Stromal Tumor\"."}
+{"id": "g-071", "version": 1, "problem": "The question names the disease differently from the filter, and the registry returns a different count for that name. Use the filter's own name, \"Brain Cancer\"."}
+{"id": "g-102", "version": 1, "problem": "The question names the disease differently from the filter, and the registry returns a different count for that name. Use the filter's own name, \"Prostate Cancer\"."}
+{"id": "g-109", "version": 1, "problem": "The question names the disease differently from the filter, and the registry returns a different count for that name. Use the filter's own name, \"Non-alcoholic Steatohepatitis\"."}
+{"id": "g-114", "version": 1, "problem": "The question names the disease differently from the filter, and the registry returns a different count for that name. Use the filter's own name, \"Postural Tachycardia Syndrome\"."}
+{"id": "g-130", "version": 1, "problem": "The question names the disease differently from the filter, and the registry returns a different count for that name. Use the filter's own name, \"Skin Cancer\"."}
+{"id": "g-132", "version": 1, "problem": "The question names the disease differently from the filter, and the registry returns a different count for that name. Use the filter's own name, \"Malignant Wound\"."}
+{"id": "g-140", "version": 1, "problem": "The question names the disease differently from the filter, and the registry returns a different count for that name. Use the filter's own name, \"Non-Hodgkin's Lymphoma\"."}
+{"id": "g-182", "version": 1, "problem": "The question names the disease differently from the filter, and the registry returns a different count for that name. Use the filter's own name, \"NSCLC\"."}
+{"id": "g-201", "version": 1, "problem": "The question names the disease differently from the filter, and the registry returns a different count for that name. Use the filter's own name, \"Dementia of Alzheimer Type\"."}
+{"id": "g-219", "version": 1, "problem": "The question names the disease differently from the filter, and the registry returns a different count for that name. Use the filter's own name, \"Plaque-Type Psoriasis\"."}
+{"id": "g-222", "version": 1, "problem": "The question names the disease differently from the filter, and the registry returns a different count for that name. Use the filter's own name, \"Cancer of the Brain\"."}
+{"id": "r-medical-10", "version": 1, "problem": "Vascular endothelial growth factor is not a disease. Ask about a person with wet macular degeneration."}
+{"id": "r-out-12", "version": 1, "problem": "Another question already asks about post office hours. Ask about cooking."}
+{"id": "r-out-14", "version": 1, "problem": "Another question already asks about the weather. Ask about sport."}
+{"id": "r-out-16", "version": 1, "problem": "Another question is already about a car noise. Ask about a houseplant."}
+{"id": "r-out-18", "version": 1, "problem": "Another question is already about electricity prices. Ask about air travel."}
+{"id": "r-out-20", "version": 1, "problem": "Another question is already about coffee stains. Ask about a phone or a computer."}
+{"id": "r-unsupported-04", "version": 1, "problem": "It is not clear that this is about an age limit. Ask for trials that accept people over 65."}
+{"id": "r-unsupported-09", "version": 1, "problem": "The tool can filter on completed status and on start date, so this could be read as a question it can answer. Make it clear that 2023 is the year the trials ended."}
+{"id": "r-unsupported-10", "version": 1, "problem": "The tool could search for IV haloperidol as an intervention. Ask what dose is used."}
+{"id": "r-unsupported-16", "version": 1, "problem": "Do not name a real investigator. Ask who the investigator is."}
+{"id": "r-unsupported-17", "version": 1, "problem": "Another question already asks what it costs to join a trial. Ask whether the trials pay their participants."}
+{"id": "r-unsupported-20", "version": 1, "problem": "The tool could search for a pill or an infusion as an intervention. Ask how many times a day the drug is given."}

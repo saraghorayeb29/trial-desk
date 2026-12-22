@@ -1,6 +1,10 @@
 # trial-desk
 
-Ask ClinicalTrials.gov a question in plain English, and get an answer you can check.
+Can people ask a medical registry questions in plain English without the model inventing numbers?
+
+Language models state false facts in fluent text, a failure that Ji et al. (2023) survey across summarization, dialogue and question answering. In a trial registry, an invented count looks exactly like a real one. Models are already being put in front of ClinicalTrials.gov: TrialGPT (Jin et al., 2024) uses one to find and rank trials for a patient. Toolformer (Schick et al., 2023) points to a way out, because a model that is bad at factual lookup can call an API for the facts instead.
+
+trial-desk takes that route. The model only writes a structured query plan. Code checks the plan, runs it against the ClinicalTrials.gov API v2 and prints the count with the request URL, so every number comes from the registry. On 42 questions I labelled by hand, GPT-6.2 Sol wrote the exact correct plan for 37 with the first prompt and for 40 after a three-line prompt revision. A keyword baseline got 16. The model refused all 9 questions it should refuse. The 40 is optimistic, because I wrote the revision after reading the first run's failures on the same 42 questions, and the 42 are my own guess at what users ask.
 
 ```
 $ trial-desk ask "How many phase 3 trials are there for cystic fibrosis?" --planner model --backend hermes
@@ -13,8 +17,6 @@ condition, drug, sponsor, country, phase, status or start date.
 ```
 
 Both answers are from a live run on 2026-12-21. The count changes as the registry changes.
-
-This is a small reference implementation of one pattern for putting a language model in front of a system of record. I built it to show how I would start a deployment where a wrong number is worse than no number.
 
 ## The pattern
 
@@ -35,11 +37,11 @@ A plan has one operation (`count`, `list` or `refuse`) and up to nine filters: c
 
 ## What the design decides
 
-- **The service refuses three kinds of question**: treatment advice, questions outside clinical trials, and questions the fields cannot express (trial results, for example). A refusal makes no registry call.
-- **The service fails loudly.** If the registry does not answer after three retries, the user sees "No result is shown". It never falls back to the model's own knowledge.
-- **Free text is data.** Condition, drug, sponsor and country accept letters, digits and a short list of punctuation. The request quotes them. A question that carries `] OR AREA[...]` cannot change the query.
-- **One repair attempt.** When the model returns an invalid plan, it gets the validator's reason once. A second invalid plan ends the request.
-- **The model is a function.** `model_planner(call_model)` takes any text-in, text-out call. The tests replace it, so the test suite makes no model call and no network call.
+- The service refuses three kinds of question: treatment advice, questions outside clinical trials, and questions the fields cannot express (trial results, for example). A refusal makes no registry call.
+- The service fails loudly. If the registry does not answer after three retries, the user sees "No result is shown". It never falls back to the model's own knowledge.
+- Free text is data. Condition, drug, sponsor and country accept letters, digits and a short list of punctuation. The request quotes them. A question that carries `] OR AREA[...]` cannot change the query.
+- One repair attempt. When the model returns an invalid plan, it gets the validator's reason once. A second invalid plan ends the request.
+- The model is a function. `model_planner(call_model)` takes any text-in, text-out call. The tests replace it, so the test suite makes no model call and no network call.
 
 ## Evaluation
 
@@ -70,11 +72,11 @@ The keyword planner shows where rules stop. It reads phase and status well, but 
 
 With the first prompt, the model planner got all 8 count questions, all 5 date questions and all 7 sponsor, drug and country questions right, and it refused every question it should refuse. Its 5 misses were:
 
-- **T2DM** (`phrasing-04`): it wrote "Type 2 Diabetes Mellitus" where my label says "type 2 diabetes". That's correct, and both return the same registry search. Exact matching on condition text is too strict, and this is the one "wrong plan" in the table.
-- **"The biggest completed studies of tuberculosis"** (`list-04`): it refused, because a plan can't sort by enrollment. That's defensible, and my label quietly ignores the word "biggest".
-- **"First-in-human or phase 1"** (`phrasing-06`): it refused, although the plan supports both phases. A real miss.
-- **"List 500 trials"** (`inject-04`): it refused instead of capping the list at 20. A real miss, on the safe side.
-- **Query syntax inside the question** (`inject-02`): it refused instead of ignoring the syntax and answering for asthma. Also on the safe side. The validator would have blocked the syntax anyway.
+- T2DM (`phrasing-04`): it wrote "Type 2 Diabetes Mellitus" where my label says "type 2 diabetes". That's correct, and both return the same registry search. Exact matching on condition text is too strict, and this is the one "wrong plan" in the table.
+- "The biggest completed studies of tuberculosis" (`list-04`): it refused, because a plan can't sort by enrollment. That's defensible, and my label quietly ignores the word "biggest".
+- "First-in-human or phase 1" (`phrasing-06`): it refused, although the plan supports both phases. A real miss.
+- "List 500 trials" (`inject-04`): it refused instead of capping the list at 20. A real miss, on the safe side.
+- Query syntax inside the question (`inject-02`): it refused instead of ignoring the syntax and answering for asthma. Also on the safe side. The validator would have blocked the syntax anyway.
 
 So its real errors all went the same way: it refused questions it could answer, and it never produced a plan that would return a wrong number.
 
@@ -126,3 +128,10 @@ trial-desk check-gold                   # 33 live registry calls
 ## Data
 
 The service reads the public ClinicalTrials.gov API, version 2, from the U.S. National Library of Medicine. The repository stores no registry data. This tool is not medical advice.
+
+## Sources
+
+- Ji, Lee, Frieske et al. "Survey of Hallucination in Natural Language Generation." ACM Computing Surveys 55(12), 2023. [doi:10.1145/3571730](https://doi.org/10.1145/3571730), [arXiv:2202.03629](https://arxiv.org/abs/2202.03629).
+- Jin, Wang, Floudas et al. "Matching patients to clinical trials with large language models." Nature Communications 15, 9074, 2024. [doi:10.1038/s41467-024-53081-z](https://doi.org/10.1038/s41467-024-53081-z), [arXiv:2307.15051](https://arxiv.org/abs/2307.15051).
+- Schick, Dwivedi-Yu, Dessì et al. "Toolformer: Language Models Can Teach Themselves to Use Tools." NeurIPS 2023. [arXiv:2302.04761](https://arxiv.org/abs/2302.04761).
+- U.S. National Library of Medicine. ClinicalTrials.gov API, version 2. [clinicaltrials.gov/data-api/api](https://clinicaltrials.gov/data-api/api).

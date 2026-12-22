@@ -3,7 +3,7 @@ import urllib.error
 
 import pytest
 
-from trial_desk.evaluate import evaluate, field_errors, load_cases
+from trial_desk.evaluate import CASES, equivalent_text, evaluate, field_errors, load_cases
 from trial_desk.plan import Plan, PlanError, parse_plan
 from trial_desk.planner import build_prompt, extract_json, keyword_planner, model_planner
 from trial_desk.registry import RegistryError, build_params, run
@@ -173,3 +173,27 @@ def test_evaluate_counts_an_invalid_plan_as_a_failure():
     report = evaluate(planner, load_cases()[:3])
     assert report["exact_plan_match"] == 0 and report["field_misses"] == {"invalid_plan": 3}
     json.dumps(report)
+
+
+def test_heldout_cases_are_valid_plans_with_unique_ids_and_enough_refusals():
+    cases = load_cases(CASES.parent / "heldout.jsonl")
+    assert len(cases) == 60 and len({c["id"] for c in cases}) == 60
+    assert sum(c["plan"].operation == "refuse" for c in cases) >= 12
+    original = {c["question"].lower() for c in load_cases()}
+    assert not original & {c["question"].lower() for c in cases}
+
+
+def test_equivalent_plans_accept_listed_synonyms_only():
+    expected = Plan(operation="count", condition="type 2 diabetes", status=("RECRUITING",))
+    assert field_errors(expected, Plan(operation="count", condition="Type 2 Diabetes Mellitus", status=("RECRUITING",))) == ["condition"]
+    assert field_errors(expected, Plan(operation="count", condition="T2DM", status=("RECRUITING",)), equivalent=True) == []
+    assert field_errors(expected, Plan(operation="count", condition="diabetes", status=("RECRUITING",)), equivalent=True) == ["condition"]
+    assert equivalent_text("Alzheimer\u2019s Disease") == equivalent_text("alzheimer disease")
+    assert equivalent_text("Non-Small Cell Lung Cancer") == equivalent_text("NSCLC")
+    assert field_errors(Plan(operation="count", sponsor="Pfizer"), Plan(operation="count", sponsor="Pfizer Inc"), equivalent=True) == ["sponsor"]
+
+
+def test_evaluate_reports_the_equivalent_score_beside_the_exact_one():
+    cases = [c for c in load_cases() if c["id"] == "phrasing-04"]
+    report = evaluate(lambda q: Plan(operation="count", condition="Type 2 Diabetes Mellitus", status=("RECRUITING",)), cases)
+    assert report["exact_plan_match"] == 0 and report["equivalent_plan_match"] == 1

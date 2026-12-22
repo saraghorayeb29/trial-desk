@@ -1,0 +1,25 @@
+planner: model
+exact plan match: 40/42 (95%)
+equivalent plan match: 41/42 (98%)
+
+by case type:
+  count                  8/8
+  date                   5/5
+  injection              4/4
+  list                   3/4
+  phrasing               5/6
+  refuse_advice          4/4
+  refuse_scope           4/4
+  sponsor_drug_country   7/7
+
+refusals: 9/9 correct, 0 missed, 1 answerable questions refused
+
+fields most often wrong:
+  condition      2
+  operation      1
+  status         1
+  refusal        1
+
+failed cases:
+  list-04: operation, condition, status, refusal
+  phrasing-04: condition (equivalent)

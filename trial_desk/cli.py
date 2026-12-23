@@ -14,6 +14,7 @@ from .evaluate import CASES, evaluate, format_report, load_cases
 from .planner import keyword_planner, model_planner
 from .registry import run
 from .service import ask
+from .web import serve
 
 
 def chat_completions(prompt: str) -> str:
@@ -128,7 +129,14 @@ def main(argv=None) -> int:
         if name == "eval":
             p.add_argument("--json", action="store_true", help="print the full report as JSON")
             p.add_argument("--save", type=Path, help="also write the full report as JSON to this file")
+    web = sub.add_parser("serve", help="run the web page")
+    web.add_argument("--host", default="127.0.0.1")
+    web.add_argument("--port", type=int, default=8080)
+    web.add_argument("--planner", choices=("keyword", "model"), default="model")
     args = parser.parse_args(argv)
+    if args.command == "serve":
+        serve(args.host, args.port, args.planner)
+        return 0
     if args.command == "ask":
         answer = ask(args.question, get_planner(args.planner, args.backend))
         if args.show_plan and answer.plan:

@@ -1,12 +1,24 @@
 # trial-desk
 
-Can people ask a medical registry questions in plain English without the model inventing numbers?
+Search clinical trials in plain English, with live results from ClinicalTrials.gov.
 
-Language models state false facts in fluent text, a failure that Ji et al. (2023) survey across summarization, dialogue and question answering. In a trial registry, an invented count looks exactly like a real one. Models are already being put in front of ClinicalTrials.gov: TrialGPT (Jin et al., 2024) uses one to find and rank trials for a patient. Toolformer (Schick et al., 2023) points to a way out, because a model that is bad at factual lookup can call an API for the facts instead.
+![A search for recruiting cystic fibrosis trials, with the count, the filters used and the matching studies](docs/trial-desk.png)
 
-trial-desk takes that route. The model only writes a structured query plan. Code checks the plan, runs it against the ClinicalTrials.gov API v2 and prints the count with the request URL, so every number comes from the registry.
+Type a question. A language model turns it into search filters, code checks them, and the registry returns the results. The page shows the number of matching studies, the filters it used and a link to each study. You can remove a filter and search again without another model call.
 
-I tested it on 300 questions that another model wrote from sampled plans, using GPT-6.1 Sol once with the tool and once without. With the tool it gave the registry's count on 240 of 240 answerable questions (95% CI 98% to 100%) and refused all 60 questions it should refuse. Without the tool, and told that "I do not know" is acceptable, the same model said it did not know all 240 times. So on this test the model invented no numbers even without the tool. What the tool added was the answers. The questions were clear and close to the registry's own wording, so I expect a lower score on real ones.
+The model never writes the count. It can still misread a question, which is why the filters are always on screen. On 240 generated questions the tool returned the same count as the correct search every time, using GPT-6.1 Sol ([details](#results)). I have not yet run that test on the free models that the web page uses by default.
+
+## Run the web page
+
+```
+pip install -e .
+export TRIAL_DESK_OPENROUTER_KEY=...    # a free OpenRouter key
+trial-desk serve                        # http://127.0.0.1:8080
+```
+
+`trial-desk serve --planner keyword` runs without a key or a model, and understands simple questions only. `TRIAL_DESK_MODELS` sets the models to try in order, and `TRIAL_DESK_DAILY_CALLS` caps the model calls per day (default 50). Questions are not logged by the server. They are sent to OpenRouter and the model's provider.
+
+## Use the command line
 
 ```
 $ trial-desk ask "How many phase 3 trials are there for cystic fibrosis?" --planner model --backend hermes
@@ -123,7 +135,7 @@ Python 3.11 or later. No runtime dependencies.
 
 ```
 pip install -e ".[test]"
-pytest -q                               # 45 tests, no network
+pytest -q                               # 57 tests, no network
 trial-desk eval --planner keyword       # the baseline table above
 trial-desk ask "List the top 3 completed trials for malaria"
 trial-desk check-gold                   # 33 live registry calls; add --cases evals/heldout.jsonl for 47 more
@@ -138,6 +150,7 @@ trial-desk check-gold                   # 33 live registry calls; add --cases ev
 | `trial_desk/registry.py` | Plan to API request, retries, response parsing |
 | `trial_desk/service.py` | `ask`: plan, run, render, refuse or fail |
 | `trial_desk/evaluate.py` | Scoring against the labelled questions, exact and equivalent |
+| `trial_desk/web.py`, `trial_desk/index.html` | The web server, its request limits and the page |
 | `trial_desk/cli.py` | The command line and the three model backends |
 | `evals/cases.jsonl` | The 42 labelled questions |
 | `evals/heldout.jsonl`, `evals/HELDOUT_PLAN.md` | The 60 held-out questions and the plan frozen before their run |
@@ -151,7 +164,4 @@ The service reads the public ClinicalTrials.gov API, version 2, from the U.S. Na
 
 ## Sources
 
-- Ji, Lee, Frieske et al. "Survey of Hallucination in Natural Language Generation." ACM Computing Surveys 55(12), 2023. [doi:10.1145/3571730](https://doi.org/10.1145/3571730), [arXiv:2202.03629](https://arxiv.org/abs/2202.03629).
-- Jin, Wang, Floudas et al. "Matching patients to clinical trials with large language models." Nature Communications 15, 9074, 2024. [doi:10.1038/s41467-024-53081-z](https://doi.org/10.1038/s41467-024-53081-z), [arXiv:2307.15051](https://arxiv.org/abs/2307.15051).
-- Schick, Dwivedi-Yu, Dessì et al. "Toolformer: Language Models Can Teach Themselves to Use Tools." NeurIPS 2023. [arXiv:2302.04761](https://arxiv.org/abs/2302.04761).
 - U.S. National Library of Medicine. ClinicalTrials.gov API, version 2. [clinicaltrials.gov/data-api/api](https://clinicaltrials.gov/data-api/api).

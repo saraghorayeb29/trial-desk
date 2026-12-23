@@ -21,10 +21,14 @@ async function post(path, body) {
 const number = id => (state.data?.studies.findIndex(s => s.nct_id === id) ?? -1) + 1;
 const ages = s => s.min_age && s.max_age ? `${s.min_age} to ${s.max_age}` : s.min_age ? `${s.min_age} and older` : s.max_age ? `Up to ${s.max_age}` : "Any age";
 const phase = s => s.phases.map(p => PHASES[p]).filter(Boolean).join(", ");
+function sitesHere(s) {  // with a country filter, only the sites in that country
+  const country = state.view?.country?.toLowerCase(), own = s.sites.filter(x => x[3]?.toLowerCase() === country);
+  return own.length ? own : s.sites;
+}
 function where(s) {
-  if (s.near) return `${s.near.city}, ${s.near.km < 1 ? "in the city" : s.near.km + " km away"}${s.near.open ? "" : ", this site is not open yet"}`;
-  const all = [...new Set(s.sites.map(x => x[3]))];
-  return !all.length ? "Location not stated" : all.length > 2 ? `${s.sites.length} sites in ${all.length} countries` : s.sites.length === 1 ? `${s.sites[0][2]}, ${all[0]}` : `${s.sites.length} sites in ${all.join(" and ")}`;
+  if (s.near) return `${s.near.city}, ${s.near.km < 1 ? "in the city" : s.near.km + " km away"}${s.near.open ? "" : ", this site is not recruiting now"}`;
+  const sites = sitesHere(s), all = [...new Set(sites.map(x => x[3]))];
+  return !all.length ? "Location not stated" : all.length > 2 ? `${sites.length} sites in ${all.length} countries` : sites.length === 1 ? `${sites[0][2]}, ${all[0]}` : `${sites.length} sites in ${all.join(" and ")}`;
 }
 
 /* Conversation */
@@ -162,21 +166,21 @@ function draw() {
   const { studies, place } = state.data;
   $("#legend").textContent = studies.length ? (place ? "Numbers match the list. Dots are other sites" : "Each dot is a study site") : "";
   if (ready) {
-    map.getSource("sites").setData({ type: "FeatureCollection", features: studies.flatMap(s => s.sites.map(x => ({ type: "Feature", properties: { id: s.nct_id }, geometry: { type: "Point", coordinates: [x[0], x[1]] } }))) });
+    map.getSource("sites").setData({ type: "FeatureCollection", features: studies.flatMap(s => sitesHere(s).map(x => ({ type: "Feature", properties: { id: s.nct_id }, geometry: { type: "Point", coordinates: [x[0], x[1]] } }))) });
     map.getSource("area").setData(place ? circle(place, state.view.within_km) : none);
   }
   const bounds = new maplibregl.LngLatBounds();
   if (place) {
     state.pins.push(new maplibregl.Marker({ element: el("div", { class: "home", title: place.city }) }).setLngLat([place.lon, place.lat]).addTo(map));
     const spots = new Map();
-    studies.slice(0, 10).forEach((s, i) => { const x = s.near && s.sites.find(x => x[2] === s.near.city); if (x) { const k = `${x[0]},${x[1]}`; spots.set(k, [...(spots.get(k) || []), [i + 1, s.nct_id]]); } });
+    studies.slice(0, 10).forEach((s, i) => { if (s.near) { const k = `${s.near.lon},${s.near.lat}`; spots.set(k, [...(spots.get(k) || []), [i + 1, s.nct_id]]); } });
     for (const [k, on] of spots) {
       const at = k.split(",").map(Number), ids = on.map(x => x[1]);
       state.pins.push(new maplibregl.Marker({ element: el("button", { class: "pin", "data-ids": ids.join(" "), title: "Open", onclick: () => open(ids[0]) }, on.map(x => x[0]).join(", ")), offset: [0, -20] }).setLngLat(at).addTo(map));
       bounds.extend(at);
     }
     bounds.extend([place.lon, place.lat]);
-  } else studies.forEach(s => s.sites.forEach(x => bounds.extend([x[0], x[1]])));
+  } else studies.forEach(s => sitesHere(s).forEach(x => bounds.extend([x[0], x[1]])));
   if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 70, maxZoom: 9, duration: 700 });
 }
 function highlight(id) {

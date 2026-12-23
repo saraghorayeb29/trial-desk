@@ -165,7 +165,7 @@ class Desk:
                                "sites": [f"{x['facility']}, {x['city']}, {x['country']}" for x in record["sites"][:15]]}
             return {"text": write_answer(self.call, question, view, [record], one_study=True)}
         studies = self.find(view)["studies"][:SHOWN] if view else []
-        return {"text": write_answer(self.call, question, view, [for_answer(s) for s in studies]) if studies else None}
+        return {"text": write_answer(self.call, question, view, [for_answer(s, view.plan.country) for s in studies]) if studies else None}
 
 
 def make_handler(desk: Desk, limits: Limits):

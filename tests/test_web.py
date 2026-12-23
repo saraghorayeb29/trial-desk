@@ -8,7 +8,7 @@ import urllib.request
 
 import pytest
 
-from trial_desk.assistant import parse_view, write_answer
+from trial_desk.assistant import for_answer, parse_view, write_answer
 from trial_desk.plan import Plan, PlanError
 from trial_desk.registry import RegistryError, explore, locate, study_detail
 from trial_desk.web import Desk, Limits, Unavailable, cached, make_handler, openrouter
@@ -133,6 +133,11 @@ def test_an_answer_may_cite_only_the_records_it_was_given():
     assert write("It tests a drug [NCT00000002].") is None and write("It tests a drug.") is None
 
 
+def test_the_answer_step_reads_the_cities_in_the_country_searched():
+    assert for_answer(study(), "france")["cities_in_france"] == ["Lyon"]
+    assert not any(k.startswith("cities") for k in [*for_answer(study(), "Spain"), *for_answer(study())])
+
+
 def test_a_place_or_an_age_alone_means_recruiting_trials():
     assert parse_view({"city": "Z\u00fcrich"}).to_dict() == {"status": ["RECRUITING"], "city": "Zurich", "within_km": 200}
     with pytest.raises(PlanError):
@@ -154,6 +159,12 @@ def test_the_nearest_open_site_comes_first():
     result = explore(Plan("count", condition="asthma"), (45.7, 4.8), 500, 12, "DRUG", fetch)
     assert [(s["nct_id"], s["near"]["city"]) for s in result["studies"]] == [("NCT00000002", "Grenoble"), ("NCT00000001", "Paris")]
     assert "distance(45.7,4.8,500km)" in urls[0] and "AREA[MinimumAge]MISSING" in urls[0] and "AREA[InterventionType]DRUG" in urls[0]
+
+
+def test_an_open_site_outside_the_radius_is_not_offered():
+    fetch = lambda url, timeout: {"totalCount": 1, "studies": [record("NCT00000001", ("Lyon", "COMPLETED", 45.7), ("Paris", "RECRUITING", 48.8))]}
+    near = explore(Plan("count", condition="asthma"), (45.7, 4.8), 200, fetch=fetch)["studies"][0]["near"]
+    assert near["city"] == "Lyon" and near["lat"] == 45.7 and not near["open"]
 
 
 def test_a_city_is_found_from_study_sites():

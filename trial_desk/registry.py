@@ -192,13 +192,13 @@ def explore(plan: Plan, point=None, within_km: int = 200, age: int | None = None
     payload = _request(url, fetch, retries, timeout, sleep)
     if "totalCount" not in payload:
         raise RegistryError("registry response has no totalCount")
-    studies = [_with_sites(raw, point) for raw in payload.get("studies", ())]
+    studies = [_with_sites(raw, point, within_km) for raw in payload.get("studies", ())]
     if point:
         studies.sort(key=lambda s: (not s["near"], bool(s["near"]) and not s["near"]["open"], s["near"]["km"] if s["near"] else 0))
     return {"total": payload["totalCount"], "studies": studies, "source": url}
 
 
-def _with_sites(raw: dict, point) -> dict:
+def _with_sites(raw: dict, point, within_km: int) -> dict:
     section, base = raw.get("protocolSection", {}), _study(raw)
     who = section.get("eligibilityModule", {})
     treatments = section.get("armsInterventionsModule", {}).get("interventions", ())
@@ -208,8 +208,9 @@ def _with_sites(raw: dict, point) -> dict:
     near = None
     if point and sites:
         is_open = lambda x: x["status"] in (None, "RECRUITING")
-        best = min(sites, key=lambda x: (not is_open(x), distance_km(point, (x["lat"], x["lon"]))))
-        near = {"km": round(distance_km(point, (best["lat"], best["lon"]))), "city": best["city"], "facility": best["facility"],
+        km = lambda x: distance_km(point, (x["lat"], x["lon"]))
+        best = min(sites, key=lambda x: (km(x) > within_km, not is_open(x), km(x)))  # an open site outside the radius does not count
+        near = {"km": round(km(best)), "lat": best["lat"], "lon": best["lon"], "city": best["city"], "facility": best["facility"],
                 "status": best["status"], "open": is_open(best)}
     return {"nct_id": base.nct_id, "title": base.title, "status": base.status, "phases": list(base.phases), "sponsor": base.sponsor,
             "enrollment": base.enrollment, "start_date": base.start_date, "min_age": who.get("minimumAge"), "max_age": who.get("maximumAge"),

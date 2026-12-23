@@ -2,7 +2,7 @@
 
 Search clinical trials in plain English, with live results from ClinicalTrials.gov.
 
-![A question about cystic fibrosis trials near Lyon for a 12-year-old: a short answer with numbered sources, the filters, the trials and a map](docs/trial-desk.png)
+![A question about recruiting migraine trials near London: a short answer with numbered sources, the filters, the trials and a map](docs/trial-desk.png)
 
 Ask a question such as "Cystic fibrosis trials near Lyon for a 12-year-old". The page writes a short answer with numbered sources, lists the trials with the nearest open site first, and shows them on a map. A follow-up such as "Only the ones testing a drug" changes the same search. Select a trial to read its record, or ask what taking part would involve.
 

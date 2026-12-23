@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trial Desk: search clinical trials in plain English</title>
+<meta name="description" content="Ask a question in plain English and explore live results from ClinicalTrials.gov.">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="bar"><strong>Trial Desk</strong><a href="https://github.com/saraghorayeb29/trial-desk">Source code</a></header>
+<main>
+  <section class="ask">
+    <h1>Search clinical trials in plain English</h1>
+    <form id="ask">
+      <label class="hidden" for="question">Your question about clinical trials</label>
+      <input id="question" maxlength="300" minlength="3" autocomplete="off" required placeholder="Which phase 3 asthma trials are recruiting in France?">
+      <button>Search</button>
+    </form>
+    <div class="examples" id="examples"></div>
+  </section>
+  <form class="filters" id="filters" aria-label="Search filters"></form>
+  <div class="progress" id="progress" hidden></div>
+  <p class="notice" id="notice" role="status" hidden></p>
+  <div id="results" hidden>
+    <section class="map">
+      <div class="lead">
+        <div class="total" id="total"></div>
+        <p id="unit"></p>
+        <div class="legend" id="legend"></div>
+      </div>
+      <div class="plot">
+        <canvas id="chart" role="img"></canvas>
+        <div class="tip" id="tip" hidden></div>
+        <p class="note" id="note"></p>
+      </div>
+    </section>
+    <section class="lower">
+      <div class="studies">
+        <div class="head"><h2>Studies</h2><div class="sort" id="sort" role="group" aria-label="Sort studies"></div></div>
+        <ol id="list"></ol>
+        <button class="more" id="more">Show more</button>
+      </div>
+      <aside>
+        <h2>Countries</h2>
+        <div id="countries"></div>
+        <a id="source" target="_blank" rel="noopener">See the registry request</a>
+      </aside>
+    </section>
+  </div>
+</main>
+<footer>Data from <a href="https://clinicaltrials.gov">ClinicalTrials.gov</a>, at most ten minutes old. A language model turns your question into the filters above and can misread it, so check them. Please leave out personal health details. This is not medical advice.</footer>
+<dialog id="study" aria-labelledby="study-title"></dialog>
+</body>
+</html>

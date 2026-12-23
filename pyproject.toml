@@ -20,4 +20,4 @@ trial-desk = "trial_desk.cli:main"
 packages = ["trial_desk"]
 
 [tool.setuptools.package-data]
-trial_desk = ["index.html"]
+trial_desk = ["static/*"]

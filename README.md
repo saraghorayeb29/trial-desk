@@ -2,9 +2,9 @@
 
 Search clinical trials in plain English, with live results from ClinicalTrials.gov.
 
-![A search for recruiting cystic fibrosis trials, with the count, the filters used and the matching studies](docs/trial-desk.png)
+![Cystic fibrosis studies plotted by start date and phase, with the editable filters above and the total beside the chart](docs/trial-desk.png)
 
-Type a question. A language model turns it into search filters, code checks them, and the registry returns the results. The page shows the number of matching studies, the filters it used and a link to each study. You can remove a filter and search again without another model call.
+Type a question. A language model turns it into search filters, code checks them, and the registry returns the results. The page plots the matching studies by start date and phase, and lists them with their countries. Select a study to read its summary, who can take part and where it runs. Every filter can be edited without another model call, and the address of the page keeps the search, so you can share it. The chart and the list hold up to 1,000 studies; the total always counts all of them.
 
 The model never writes the count. It can still misread a question, which is why the filters are always on screen. On 240 generated questions the tool returned the same count as the correct search every time, using GPT-6.1 Sol ([details](#results)). I have not yet run that test on the free models that the web page uses by default.
 
@@ -135,7 +135,7 @@ Python 3.11 or later. No runtime dependencies.
 
 ```
 pip install -e ".[test]"
-pytest -q                               # 57 tests, no network
+pytest -q                               # 61 tests, no network
 trial-desk eval --planner keyword       # the baseline table above
 trial-desk ask "List the top 3 completed trials for malaria"
 trial-desk check-gold                   # 33 live registry calls; add --cases evals/heldout.jsonl for 47 more
@@ -150,7 +150,7 @@ trial-desk check-gold                   # 33 live registry calls; add --cases ev
 | `trial_desk/registry.py` | Plan to API request, retries, response parsing |
 | `trial_desk/service.py` | `ask`: plan, run, render, refuse or fail |
 | `trial_desk/evaluate.py` | Scoring against the labelled questions, exact and equivalent |
-| `trial_desk/web.py`, `trial_desk/index.html` | The web server, its request limits and the page |
+| `trial_desk/web.py`, `trial_desk/static/` | The web server, its request limits and the page |
 | `trial_desk/cli.py` | The command line and the three model backends |
 | `evals/cases.jsonl` | The 42 labelled questions |
 | `evals/heldout.jsonl`, `evals/HELDOUT_PLAN.md` | The 60 held-out questions and the plan frozen before their run |

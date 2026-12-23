@@ -8,14 +8,13 @@ import urllib.request
 import pytest
 
 from trial_desk.plan import Plan
-from trial_desk.registry import RegistryError, Result, Study
-from trial_desk.web import Limits, Unavailable, make_handler, openrouter
+from trial_desk.registry import RegistryError, Result, Study, overview, study_detail
+from trial_desk.web import Limits, Unavailable, cached, make_handler, openrouter
 
 STUDY = Study("NCT00000001", "A <b>study</b>", "RECRUITING", ("PHASE3",), "2024-01", "Sponsor", 12)
 
 
 def execute(plan):
-    assert plan.operation == "list"
     return Result(41, (STUDY,), "https://clinicaltrials.gov/api/v2/studies?x=1")
 
 
@@ -23,8 +22,8 @@ def execute(plan):
 def serve():
     servers = []
 
-    def start(planner=lambda q: Plan("count", condition="asthma"), limits=None, execute=execute):
-        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(planner, limits or Limits(), execute))
+    def start(planner=lambda q: Plan("count", condition="asthma"), limits=None, execute=execute, detail=lambda nct_id: {"nct_id": nct_id}):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(planner, limits or Limits(), execute, detail))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
 
@@ -46,7 +45,14 @@ def serve():
 def test_page_loads_and_other_paths_do_not(serve):
     send = serve()
     assert "Search clinical trials in plain English" in send("/")[1]
-    assert send("/web.py")[0] == 404
+    assert send("/app.js")[0] == send("/style.css")[0] == 200
+    assert send("/web.py")[0] == send("/../web.py")[0] == 404
+
+
+def test_study_detail_takes_only_a_registry_id(serve):
+    send = serve()
+    assert json.loads(send("/api/study/NCT00000001")[1]) == {"nct_id": "NCT00000001"}
+    assert send("/api/study/NCT1")[0] == send("/api/study/NCT00000001/x")[0] == 404
 
 
 def test_count_question_returns_total_and_studies(serve):
@@ -54,7 +60,7 @@ def test_count_question_returns_total_and_studies(serve):
     data = json.loads(body)
     assert status == 200 and data["total"] == 41
     assert data["plan"]["operation"] == "count"
-    assert data["studies"][0]["url"] == "https://clinicaltrials.gov/study/NCT00000001"
+    assert data["studies"][0]["nct_id"] == "NCT00000001"
 
 
 def test_refusal_makes_no_registry_call(serve):
@@ -113,3 +119,30 @@ def test_model_needs_a_key(monkeypatch):
     monkeypatch.delenv("TRIAL_DESK_OPENROUTER_KEY", raising=False)
     with pytest.raises(Unavailable, match="No model"):
         openrouter(Limits())("prompt")
+
+
+def test_overview_asks_for_the_best_matches_with_countries():
+    urls = []
+
+    def fetch(url, timeout):
+        urls.append(url)
+        sites = [{"country": "France"}, {"country": "France"}, {"country": "Chile"}]
+        return {"totalCount": 5000, "studies": [{"protocolSection": {"identificationModule": {"nctId": "NCT00000001"},
+                                                                     "contactsLocationsModule": {"locations": sites}}}]}
+    result = overview(Plan("count", condition="asthma"), fetch)
+    assert result.total == 5000 and result.studies[0].countries == ("Chile", "France")
+    assert "pageSize=1000" in urls[0] and "sort=%40relevance" in urls[0]
+    overview(Plan("count", phase=("PHASE3",)), fetch)
+    assert "sort=EnrollmentCount%3Adesc" in urls[1]
+
+
+def test_study_detail_survives_an_almost_empty_record():
+    record = study_detail("NCT00000001", lambda url, timeout: {"protocolSection": {}})
+    assert record["sites"] == [] and record["summary"] == "" and record["status"] == "UNKNOWN"
+
+
+def test_repeated_searches_use_the_kept_answer():
+    calls = []
+    search = cached(lambda plan: calls.append(plan) or len(calls), 4)
+    assert search(Plan("count", condition="asthma")) == search(Plan("count", condition="asthma"))
+    assert len(calls) == 1

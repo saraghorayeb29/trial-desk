@@ -11,6 +11,10 @@ from .plan import Plan
 API = "https://clinicaltrials.gov/api/v2/studies"
 SITE = "https://clinicaltrials.gov/study/"
 FIELDS = "NCTId,BriefTitle,OverallStatus,Phase,StartDate,LeadSponsorName,EnrollmentCount"
+OVERVIEW_FIELDS = FIELDS + ",LocationCountry"
+OVERVIEW_SIZE = 1000  # the registry's largest page
+DETAIL_FIELDS = ("NCTId,BriefTitle,BriefSummary,OverallStatus,Condition,InterventionName,InterventionType,EligibilityCriteria,Sex,"
+                 "MinimumAge,MaximumAge,PrimaryOutcomeMeasure,LocationFacility,LocationCity,LocationCountry,LocationStatus")
 RETRY_STATUS = {429, 500, 502, 503, 504}
 
 
@@ -27,6 +31,7 @@ class Study:
     start_date: str | None
     sponsor: str | None
     enrollment: int | None
+    countries: tuple[str, ...] = ()
 
     @property
     def url(self) -> str:
@@ -85,18 +90,16 @@ def _study(raw: dict) -> Study:
         start_date=status.get("startDateStruct", {}).get("date"),
         sponsor=section.get("sponsorCollaboratorsModule", {}).get("leadSponsor", {}).get("name"),
         enrollment=design.get("enrollmentInfo", {}).get("count"),
+        countries=tuple(sorted({site["country"] for site in section.get("contactsLocationsModule", {}).get("locations", ())
+                                if site.get("country")})),
     )
 
 
-def run(plan: Plan, fetch=_fetch, retries: int = 3, timeout: float = 20.0, sleep=time.sleep) -> Result:
-    """Execute the plan. Retries rate limits and server errors with backoff, then fails loudly."""
-    if plan.operation == "refuse":
-        raise ValueError("a refusal has nothing to run")
-    url = API + "?" + urllib.parse.urlencode(build_params(plan))
+def _request(url: str, fetch, retries: int, timeout: float, sleep) -> dict:
+    """Retry rate limits and server errors with backoff, then fail loudly."""
     for attempt in range(retries + 1):
         try:
-            payload = fetch(url, timeout)
-            break
+            return fetch(url, timeout)
         except urllib.error.HTTPError as error:
             if error.code not in RETRY_STATUS or attempt == retries:
                 raise RegistryError(f"registry returned HTTP {error.code}") from error
@@ -104,7 +107,48 @@ def run(plan: Plan, fetch=_fetch, retries: int = 3, timeout: float = 20.0, sleep
             if attempt == retries:
                 raise RegistryError(f"registry unreachable: {error}") from error
         sleep(2 ** attempt)
+    raise AssertionError("unreachable")
+
+
+def _result(params: dict[str, str], fetch, retries: int, timeout: float, sleep) -> Result:
+    url = API + "?" + urllib.parse.urlencode(params)
+    payload = _request(url, fetch, retries, timeout, sleep)
     if "totalCount" not in payload:
         raise RegistryError("registry response has no totalCount")
-    studies = tuple(_study(s) for s in payload.get("studies", ())) if plan.operation == "list" else ()
-    return Result(total=payload["totalCount"], studies=studies, request_url=url)
+    return Result(total=payload["totalCount"], studies=tuple(_study(s) for s in payload.get("studies", ())), request_url=url)
+
+
+def run(plan: Plan, fetch=_fetch, retries: int = 3, timeout: float = 20.0, sleep=time.sleep) -> Result:
+    """Execute the plan. A count returns no studies."""
+    if plan.operation == "refuse":
+        raise ValueError("a refusal has nothing to run")
+    result = _result(build_params(plan), fetch, retries, timeout, sleep)
+    return result if plan.operation == "list" else Result(result.total, (), result.request_url)
+
+
+def overview(plan: Plan, fetch=_fetch, retries: int = 2, timeout: float = 30.0, sleep=time.sleep) -> Result:
+    """The total and up to 1,000 matching studies: the most relevant ones, or the largest when no text was searched."""
+    if plan.operation == "refuse":
+        raise ValueError("a refusal has nothing to run")
+    order = "@relevance" if plan.condition or plan.intervention else "EnrollmentCount:desc"
+    params = build_params(plan) | {"fields": OVERVIEW_FIELDS, "pageSize": str(OVERVIEW_SIZE), "sort": order}
+    return _result(params, fetch, retries, timeout, sleep)
+
+
+def study_detail(nct_id: str, fetch=_fetch, retries: int = 2, timeout: float = 20.0, sleep=time.sleep) -> dict:
+    """The parts of one record that a reader needs, with the registry's own text unchanged."""
+    raw = _request(f"{API}/{nct_id}?" + urllib.parse.urlencode({"fields": DETAIL_FIELDS}), fetch, retries, timeout, sleep)
+    section = raw.get("protocolSection", {})
+    part = lambda name: section.get(name, {})
+    who = part("eligibilityModule")
+    return {
+        "nct_id": nct_id, "url": SITE + nct_id, "title": part("identificationModule").get("briefTitle", ""),
+        "status": part("statusModule").get("overallStatus", "UNKNOWN"),
+        "summary": part("descriptionModule").get("briefSummary", ""),
+        "conditions": part("conditionsModule").get("conditions", []),
+        "interventions": [{"type": i.get("type", ""), "name": i.get("name", "")} for i in part("armsInterventionsModule").get("interventions", [])],
+        "outcomes": [o.get("measure", "") for o in part("outcomesModule").get("primaryOutcomes", [])],
+        "criteria": who.get("eligibilityCriteria", ""), "sex": who.get("sex"),
+        "min_age": who.get("minimumAge"), "max_age": who.get("maximumAge"),
+        "sites": [{k: site.get(k) for k in ("facility", "city", "country", "status")} for site in part("contactsLocationsModule").get("locations", [])],
+    }

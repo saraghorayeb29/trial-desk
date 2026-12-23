@@ -2,10 +2,12 @@
 from collections import defaultdict, deque
 from dataclasses import asdict, replace
 from datetime import date
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import threading
 import time
 import urllib.error
@@ -13,12 +15,16 @@ import urllib.request
 
 from .plan import Plan, PlanError, parse_plan
 from .planner import keyword_planner, model_planner
-from .registry import RegistryError, run
+from .registry import RegistryError, overview, study_detail
 from .service import REFUSAL_TEXT
 
-PAGE = Path(__file__).with_name("index.html")
+STATIC = Path(__file__).with_name("static")
+FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+         "/style.css": ("style.css", "text/css; charset=utf-8"), "/InstrumentSans.ttf": ("InstrumentSans.ttf", "font/ttf"),
+         "/icon.svg": ("icon.svg", "image/svg+xml")}
+STUDY_PATH = re.compile(r"/api/study/(NCT\d{8})")
 MODELS = "z-ai/glm-5.3:free,google/gemma-4-31b-it:free"
-MAX_QUESTION, MAX_BODY, PAGE_SIZE = 300, 4000, 10
+MAX_QUESTION, MAX_BODY, CACHE_SECONDS = 300, 4000, 600
 
 
 class Unavailable(RuntimeError):
@@ -28,7 +34,7 @@ class Unavailable(RuntimeError):
 class Limits:
     """Requests per visitor per minute, and model calls per day for the whole page."""
 
-    def __init__(self, per_minute: int = 10, per_day: int = 50):
+    def __init__(self, per_minute: int = 40, per_day: int = 50):
         self.per_minute, self.per_day = per_minute, per_day
         self.seen, self.day, self.used, self.lock = defaultdict(deque), date.today(), 0, threading.Lock()
 
@@ -75,21 +81,27 @@ def openrouter(limits: Limits, urlopen=urllib.request.urlopen):
     return call
 
 
-def search(plan: Plan, execute=run) -> dict:
-    """Run a plan. A count question also shows its largest studies, so the number can be checked."""
+def search(plan: Plan, execute=overview) -> dict:
+    """Run a plan and return the total with the studies behind the chart and the list."""
     if plan.operation == "refuse":
         return {"outcome": "refused", "message": REFUSAL_TEXT[plan.refusal]}
-    shown = plan if plan.operation == "list" else replace(plan, operation="list", limit=PAGE_SIZE)
-    result = execute(shown)
+    result = execute(replace(plan, operation="count", limit=5))
     return {"outcome": "answered", "plan": plan.to_dict(), "total": result.total, "source": result.request_url,
-            "studies": [{**asdict(s), "url": s.url} for s in result.studies]}
+            "studies": [asdict(s) for s in result.studies]}
 
 
-def make_handler(planner, limits: Limits, execute=run):
+def cached(function, size: int):
+    """Keep recent registry answers for ten minutes, so a repeated search does not load the registry again."""
+    keep = lru_cache(maxsize=size)(lambda argument, window: function(argument))
+    return lambda argument: keep(argument, int(time.time() // CACHE_SECONDS))
+
+
+def make_handler(planner, limits: Limits, execute=overview, detail=study_detail):
     class Handler(BaseHTTPRequestHandler):
         def reply(self, status: int, body: bytes, kind: str) -> None:
             self.send_response(status)
-            for name, value in (("Content-Type", kind), ("Content-Length", str(len(body))), ("X-Content-Type-Options", "nosniff")):
+            for name, value in (("Content-Type", kind), ("Content-Length", str(len(body))), ("X-Content-Type-Options", "nosniff"),
+                                ("Content-Security-Policy", "default-src 'self'")):
                 self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
@@ -104,8 +116,19 @@ def make_handler(planner, limits: Limits, execute=run):
             return forwarded.split(",")[-1].strip() if forwarded and address == "127.0.0.1" else address
 
         def do_GET(self) -> None:
-            if self.path.split("?")[0] == "/":
-                self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+            path = self.path.split("?")[0]
+            study = STUDY_PATH.fullmatch(path)
+            if path in FILES:
+                name, kind = FILES[path]
+                self.reply(200, (STATIC / name).read_bytes(), kind)
+            elif study:
+                try:
+                    limits.visit(self.visitor())
+                    self.reply_json(200, detail(study[1]))
+                except Unavailable as error:
+                    self.reply_json(503, {"message": str(error)})
+                except RegistryError:
+                    self.reply_json(502, {"message": "ClinicalTrials.gov did not return this study. Try again."})
             else:
                 self.reply_json(404, {"message": "Not found."})
 
@@ -144,6 +167,6 @@ def make_handler(planner, limits: Limits, execute=run):
 def serve(host: str, port: int, planner_name: str) -> None:
     limits = Limits(per_day=int(os.environ.get("TRIAL_DESK_DAILY_CALLS", "50")))
     planner = keyword_planner if planner_name == "keyword" else model_planner(openrouter(limits))
-    server = ThreadingHTTPServer((host, port), make_handler(planner, limits))
+    server = ThreadingHTTPServer((host, port), make_handler(planner, limits, cached(overview, 16), cached(study_detail, 128)))
     print(f"trial-desk is on http://{host}:{server.server_address[1]} (planner: {planner_name})", flush=True)
     server.serve_forever()

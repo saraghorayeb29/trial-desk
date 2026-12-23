@@ -132,10 +132,11 @@ def main(argv=None) -> int:
     web = sub.add_parser("serve", help="run the web page")
     web.add_argument("--host", default="127.0.0.1")
     web.add_argument("--port", type=int, default=8080)
-    web.add_argument("--planner", choices=("keyword", "model"), default="model")
+    web.add_argument("--backend", choices=("openrouter", "hermes"), default="openrouter",
+                     help="free OpenRouter models, or Hermes Agent with a Codex login for local use")
     args = parser.parse_args(argv)
     if args.command == "serve":
-        serve(args.host, args.port, args.planner)
+        serve(args.host, args.port, hermes_codex if args.backend == "hermes" else None)
         return 0
     if args.command == "ask":
         answer = ask(args.question, get_planner(args.planner, args.backend))

@@ -2,11 +2,13 @@
 
 Search clinical trials in plain English, with live results from ClinicalTrials.gov.
 
-![Cystic fibrosis studies plotted by start date and phase, with the editable filters above and the total beside the chart](docs/trial-desk.png)
+![A question about cystic fibrosis trials near Lyon for a 12-year-old: a short answer with numbered sources, the filters, the trials and a map](docs/trial-desk.png)
 
-Type a question. A language model turns it into search filters, code checks them, and the registry returns the results. The page plots the matching studies by start date and phase, and lists them with their countries. Select a study to read its summary, who can take part and where it runs. Every filter can be edited without another model call, and the address of the page keeps the search, so you can share it. The chart and the list hold up to 1,000 studies; the total always counts all of them.
+Ask a question such as "Cystic fibrosis trials near Lyon for a 12-year-old". The page writes a short answer with numbered sources, lists the trials with the nearest open site first, and shows them on a map. A follow-up such as "Only the ones testing a drug" changes the same search. Select a trial to read its record, or ask what taking part would involve.
 
-The model never writes the count. It can still misread a question, which is why the filters are always on screen. On 240 generated questions the tool returned the same count as the correct search every time, using GPT-6.1 Sol ([details](#results)). I have not yet run that test on the free models that the web page uses by default.
+A language model does two things: it turns each message into search filters, and it writes the short answer from the registry records it is given. Code checks the filters, runs the search, measures the distances and counts the trials. An answer that cites a trial outside those records is not shown. The model can still misread a question or a record, so the filters stay on screen and can be edited, and every trial links to its official record.
+
+The [results](#results) below test the command line, which uses an earlier prompt. The page's conversation and written answers have not been scored yet, and neither have the free models it uses by default.
 
 ## Run the web page
 
@@ -16,7 +18,7 @@ export TRIAL_DESK_OPENROUTER_KEY=...    # a free OpenRouter key
 trial-desk serve                        # http://127.0.0.1:8080
 ```
 
-`trial-desk serve --planner keyword` runs without a key or a model, and understands simple questions only. `TRIAL_DESK_MODELS` sets the models to try in order, and `TRIAL_DESK_DAILY_CALLS` caps the model calls per day (default 50). Questions are not logged by the server. They are sent to OpenRouter and the model's provider.
+`trial-desk serve --backend hermes` uses Hermes Agent with a Codex login instead of an OpenRouter key. `TRIAL_DESK_MODELS` sets the models to try in order, and `TRIAL_DESK_DAILY_CALLS` caps the model calls per day (default 50). Questions are not logged by the server. They are sent to OpenRouter and the model's provider.
 
 ## Use the command line
 
@@ -34,7 +36,7 @@ Both answers are from a live run on 2026-12-21. The count changes as the registr
 
 ## The pattern
 
-The model never writes the answer and never writes the query. It fills in a typed plan. Code does the rest.
+On the command line, the model never writes the answer and never writes the query. It fills in a typed plan. Code does the rest.
 
 ```
 question -> planner (model) -> Plan -> validator -> registry API -> rendered answer
@@ -150,6 +152,7 @@ trial-desk check-gold                   # 33 live registry calls; add --cases ev
 | `trial_desk/registry.py` | Plan to API request, retries, response parsing |
 | `trial_desk/service.py` | `ask`: plan, run, render, refuse or fail |
 | `trial_desk/evaluate.py` | Scoring against the labelled questions, exact and equivalent |
+| `trial_desk/assistant.py` | The two model steps of the page: message to filters, and records to a cited answer |
 | `trial_desk/web.py`, `trial_desk/static/` | The web server, its request limits and the page |
 | `trial_desk/cli.py` | The command line and the three model backends |
 | `evals/cases.jsonl` | The 42 labelled questions |

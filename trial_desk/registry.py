@@ -1,7 +1,10 @@
 """Run a validated Plan against the public ClinicalTrials.gov API (version 2)."""
+from collections import Counter
 from dataclasses import dataclass
 import json
+import math
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -11,10 +14,11 @@ from .plan import Plan
 API = "https://clinicaltrials.gov/api/v2/studies"
 SITE = "https://clinicaltrials.gov/study/"
 FIELDS = "NCTId,BriefTitle,OverallStatus,Phase,StartDate,LeadSponsorName,EnrollmentCount"
-OVERVIEW_FIELDS = FIELDS + ",LocationCountry"
-OVERVIEW_SIZE = 1000  # the registry's largest page
-DETAIL_FIELDS = ("NCTId,BriefTitle,BriefSummary,OverallStatus,Condition,InterventionName,InterventionType,EligibilityCriteria,Sex,"
-                 "MinimumAge,MaximumAge,PrimaryOutcomeMeasure,LocationFacility,LocationCity,LocationCountry,LocationStatus")
+PAGE_SIZE = 1000  # the registry's largest page
+DETAIL_FIELDS = ("NCTId,BriefTitle,BriefSummary,DetailedDescription,OverallStatus,Condition,InterventionName,InterventionType,EligibilityCriteria,Sex,"
+                 "MinimumAge,MaximumAge,PrimaryOutcomeMeasure,LocationFacility,LocationCity,LocationCountry,LocationStatus,LocationGeoPoint")
+SITE_FIELDS = FIELDS + (",BriefSummary,MinimumAge,MaximumAge,InterventionType,InterventionName,LocationFacility,LocationCity,"
+                        "LocationCountry,LocationStatus,LocationGeoPoint")
 RETRY_STATUS = {429, 500, 502, 503, 504}
 
 
@@ -31,7 +35,6 @@ class Study:
     start_date: str | None
     sponsor: str | None
     enrollment: int | None
-    countries: tuple[str, ...] = ()
 
     @property
     def url(self) -> str:
@@ -90,8 +93,6 @@ def _study(raw: dict) -> Study:
         start_date=status.get("startDateStruct", {}).get("date"),
         sponsor=section.get("sponsorCollaboratorsModule", {}).get("leadSponsor", {}).get("name"),
         enrollment=design.get("enrollmentInfo", {}).get("count"),
-        countries=tuple(sorted({site["country"] for site in section.get("contactsLocationsModule", {}).get("locations", ())
-                                if site.get("country")})),
     )
 
 
@@ -126,15 +127,6 @@ def run(plan: Plan, fetch=_fetch, retries: int = 3, timeout: float = 20.0, sleep
     return result if plan.operation == "list" else Result(result.total, (), result.request_url)
 
 
-def overview(plan: Plan, fetch=_fetch, retries: int = 2, timeout: float = 30.0, sleep=time.sleep) -> Result:
-    """The total and up to 1,000 matching studies: the most relevant ones, or the largest when no text was searched."""
-    if plan.operation == "refuse":
-        raise ValueError("a refusal has nothing to run")
-    order = "@relevance" if plan.condition or plan.intervention else "EnrollmentCount:desc"
-    params = build_params(plan) | {"fields": OVERVIEW_FIELDS, "pageSize": str(OVERVIEW_SIZE), "sort": order}
-    return _result(params, fetch, retries, timeout, sleep)
-
-
 def study_detail(nct_id: str, fetch=_fetch, retries: int = 2, timeout: float = 20.0, sleep=time.sleep) -> dict:
     """The parts of one record that a reader needs, with the registry's own text unchanged."""
     raw = _request(f"{API}/{nct_id}?" + urllib.parse.urlencode({"fields": DETAIL_FIELDS}), fetch, retries, timeout, sleep)
@@ -145,10 +137,82 @@ def study_detail(nct_id: str, fetch=_fetch, retries: int = 2, timeout: float = 2
         "nct_id": nct_id, "url": SITE + nct_id, "title": part("identificationModule").get("briefTitle", ""),
         "status": part("statusModule").get("overallStatus", "UNKNOWN"),
         "summary": part("descriptionModule").get("briefSummary", ""),
+        "description": part("descriptionModule").get("detailedDescription", ""),
         "conditions": part("conditionsModule").get("conditions", []),
         "interventions": [{"type": i.get("type", ""), "name": i.get("name", "")} for i in part("armsInterventionsModule").get("interventions", [])],
         "outcomes": [o.get("measure", "") for o in part("outcomesModule").get("primaryOutcomes", [])],
         "criteria": who.get("eligibilityCriteria", ""), "sex": who.get("sex"),
         "min_age": who.get("minimumAge"), "max_age": who.get("maximumAge"),
-        "sites": [{k: site.get(k) for k in ("facility", "city", "country", "status")} for site in part("contactsLocationsModule").get("locations", [])],
+        "sites": [{k: site.get(k) for k in ("facility", "city", "country", "status", "geoPoint")} for site in part("contactsLocationsModule").get("locations", [])],
     }
+
+
+def plain(text: str) -> str:
+    """Remove accents, because the registry writes Zurich and Sao Paulo without them."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text) if not unicodedata.combining(c))
+
+
+def distance_km(a: tuple[float, float], b: tuple[float, float]) -> float:
+    lat1, lat2 = math.radians(a[0]), math.radians(b[0])
+    h = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(math.radians(b[1] - a[1]) / 2) ** 2
+    return 12742 * math.asin(math.sqrt(h))
+
+
+def locate(city: str, country: str | None, fetch=_fetch, retries: int = 2, timeout: float = 20.0, sleep=time.sleep):
+    """(latitude, longitude, country) of a city, read from the registry's own study sites. None when no site is there."""
+    params = {"query.locn": plain(city), "fields": "LocationCity,LocationCountry,LocationGeoPoint", "pageSize": "50"}
+    if country:
+        params["filter.advanced"] = f'AREA[LocationCountry]"{plain(country)}"'
+    payload = _request(API + "?" + urllib.parse.urlencode(params), fetch, retries, timeout, sleep)
+    found = Counter()
+    for raw in payload.get("studies", ()):
+        for site in raw.get("protocolSection", {}).get("contactsLocationsModule", {}).get("locations", ()):
+            same = plain(site.get("city", "")).casefold() == plain(city).casefold()
+            if same and site.get("geoPoint") and (not country or plain(site.get("country", "")).casefold() == plain(country).casefold()):
+                found[(site["geoPoint"]["lat"], site["geoPoint"]["lon"], site.get("country"))] += 1
+    return found.most_common(1)[0][0] if found else None
+
+
+def explore(plan: Plan, point=None, within_km: int = 200, age: int | None = None, treatment_type: str | None = None,
+            fetch=_fetch, retries: int = 2, timeout: float = 40.0, sleep=time.sleep) -> dict:
+    """Matching studies with their sites. With a point, the studies with the nearest open site come first."""
+    params = build_params(plan) | {"fields": SITE_FIELDS, "pageSize": str(PAGE_SIZE if point else 200),
+                                   "sort": "@relevance" if plan.condition or plan.intervention else "EnrollmentCount:desc"}
+    clauses = [params["filter.advanced"]] if "filter.advanced" in params else []
+    if age is not None:  # a study that states no limit accepts every age
+        clauses += [f"(AREA[MinimumAge]RANGE[MIN, {age} years] OR AREA[MinimumAge]MISSING)",
+                    f"(AREA[MaximumAge]RANGE[{age} years, MAX] OR AREA[MaximumAge]MISSING)"]
+    if treatment_type:
+        clauses.append(f"AREA[InterventionType]{treatment_type}")
+    if clauses:
+        params["filter.advanced"] = " AND ".join(clauses)
+    if point:
+        params["filter.geo"] = f"distance({point[0]},{point[1]},{within_km}km)"
+    url = API + "?" + urllib.parse.urlencode(params)
+    payload = _request(url, fetch, retries, timeout, sleep)
+    if "totalCount" not in payload:
+        raise RegistryError("registry response has no totalCount")
+    studies = [_with_sites(raw, point) for raw in payload.get("studies", ())]
+    if point:
+        studies.sort(key=lambda s: (not s["near"], bool(s["near"]) and not s["near"]["open"], s["near"]["km"] if s["near"] else 0))
+    return {"total": payload["totalCount"], "studies": studies, "source": url}
+
+
+def _with_sites(raw: dict, point) -> dict:
+    section, base = raw.get("protocolSection", {}), _study(raw)
+    who = section.get("eligibilityModule", {})
+    treatments = section.get("armsInterventionsModule", {}).get("interventions", ())
+    sites = [{"lat": x["geoPoint"]["lat"], "lon": x["geoPoint"]["lon"], "city": x.get("city"), "country": x.get("country"),
+              "facility": x.get("facility"), "status": x.get("status")}
+             for x in section.get("contactsLocationsModule", {}).get("locations", ()) if x.get("geoPoint")]
+    near = None
+    if point and sites:
+        is_open = lambda x: x["status"] in (None, "RECRUITING")
+        best = min(sites, key=lambda x: (not is_open(x), distance_km(point, (x["lat"], x["lon"]))))
+        near = {"km": round(distance_km(point, (best["lat"], best["lon"]))), "city": best["city"], "facility": best["facility"],
+                "status": best["status"], "open": is_open(best)}
+    return {"nct_id": base.nct_id, "title": base.title, "status": base.status, "phases": list(base.phases), "sponsor": base.sponsor,
+            "enrollment": base.enrollment, "start_date": base.start_date, "min_age": who.get("minimumAge"), "max_age": who.get("maximumAge"),
+            "summary": section.get("descriptionModule", {}).get("briefSummary", "")[:600],
+            "treatments": [t.get("name", "") for t in treatments][:5], "treatment_types": sorted({t.get("type", "") for t in treatments} - {""}),
+            "sites": sites, "near": near}

@@ -2,56 +2,26 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Trial Desk: search clinical trials in plain English</title>
-<meta name="description" content="Ask a question in plain English and explore live results from ClinicalTrials.gov.">
-<link rel="icon" type="image/svg+xml" href="icon.svg">
-<link rel="stylesheet" href="style.css">
-<script src="app.js" defer></script>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trial Desk</title>
+<meta name="description" content="Ask about clinical trials in plain English. Results come live from ClinicalTrials.gov.">
+<link rel="icon" href="icon.svg"><link rel="stylesheet" href="maplibre.css"><link rel="stylesheet" href="style.css">
 </head>
-<body>
-<header class="bar"><strong>Trial Desk</strong><a href="https://github.com/saraghorayeb29/trial-desk">Source code</a></header>
+<body class="start">
+<header><a class="logo" href="./"><img src="icon.svg" alt="" width="26" height="26">Trial Desk</a><a class="new" href="./">New search</a></header>
+<section id="home">
+  <h1>Ask about clinical trials</h1>
+  <form class="ask"><input aria-label="Your question" placeholder="A condition, a place, an age" maxlength="300" required minlength="3" autofocus><button>Ask</button></form>
+  <div id="examples"></div>
+  <p class="small">Studies come live from ClinicalTrials.gov, the official registry.</p>
+</section>
 <main>
-  <section class="ask">
-    <h1>Search clinical trials in plain English</h1>
-    <form id="ask">
-      <label class="hidden" for="question">Your question about clinical trials</label>
-      <input id="question" maxlength="300" minlength="3" autocomplete="off" required placeholder="Which phase 3 asthma trials are recruiting in France?">
-      <button>Search</button>
-    </form>
-    <div class="examples" id="examples"></div>
+  <section id="left">
+    <div id="scroll"><div id="thread" aria-live="polite"></div><div id="filters"></div><div id="results"></div></div>
+    <form class="ask follow"><input aria-label="Follow-up question" placeholder="Ask a follow-up" maxlength="300" required minlength="3"><button>Ask</button></form>
   </section>
-  <form class="filters" id="filters" aria-label="Search filters"></form>
-  <div class="progress" id="progress" hidden></div>
-  <p class="notice" id="notice" role="status" hidden></p>
-  <div id="results" hidden>
-    <section class="map">
-      <div class="lead">
-        <div class="total" id="total"></div>
-        <p id="unit"></p>
-        <div class="legend" id="legend"></div>
-      </div>
-      <div class="plot">
-        <canvas id="chart" role="img"></canvas>
-        <div class="tip" id="tip" hidden></div>
-        <p class="note" id="note"></p>
-      </div>
-    </section>
-    <section class="lower">
-      <div class="studies">
-        <div class="head"><h2>Studies</h2><div class="sort" id="sort" role="group" aria-label="Sort studies"></div></div>
-        <ol id="list"></ol>
-        <button class="more" id="more">Show more</button>
-      </div>
-      <aside>
-        <h2>Countries</h2>
-        <div id="countries"></div>
-        <a id="source" target="_blank" rel="noopener">See the registry request</a>
-      </aside>
-    </section>
-  </div>
+  <section id="right"><div id="map" aria-label="Map of study sites"></div><p id="legend"></p><aside id="panel" hidden></aside></section>
 </main>
-<footer>Data from <a href="https://clinicaltrials.gov">ClinicalTrials.gov</a>, at most ten minutes old. A language model turns your question into the filters above and can misread it, so check them. Please leave out personal health details. This is not medical advice.</footer>
-<dialog id="study" aria-labelledby="study-title"></dialog>
+<script src="maplibre.js"></script><script src="app.js"></script>
 </body>
 </html>

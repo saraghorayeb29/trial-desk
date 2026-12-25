@@ -173,11 +173,8 @@ def locate(city: str, country: str | None, fetch=_fetch, retries: int = 2, timeo
     return found.most_common(1)[0][0] if found else None
 
 
-def explore(plan: Plan, point=None, within_km: int = 200, age: int | None = None, treatment_type: str | None = None,
-            fetch=_fetch, retries: int = 2, timeout: float = 40.0, sleep=time.sleep) -> dict:
-    """Matching studies with their sites. With a point, the studies with the nearest open site come first."""
-    params = build_params(plan) | {"fields": SITE_FIELDS, "pageSize": str(PAGE_SIZE if point else 200),
-                                   "sort": "@relevance" if plan.condition or plan.intervention else "EnrollmentCount:desc"}
+def _view_params(plan: Plan, point, within_km: int, age: int | None, treatment_type: str | None) -> dict[str, str]:
+    params = build_params(plan) | {"sort": "@relevance" if plan.condition or plan.intervention else "EnrollmentCount:desc"}
     clauses = [params["filter.advanced"]] if "filter.advanced" in params else []
     if age is not None:  # a study that states no limit accepts every age
         clauses += [f"(AREA[MinimumAge]RANGE[MIN, {age} years] OR AREA[MinimumAge]MISSING)",
@@ -188,6 +185,41 @@ def explore(plan: Plan, point=None, within_km: int = 200, age: int | None = None
         params["filter.advanced"] = " AND ".join(clauses)
     if point:
         params["filter.geo"] = f"distance({point[0]},{point[1]},{within_km}km)"
+    return params
+
+
+def matches(plan: Plan, point=None, within_km: int = 200, age: int | None = None, treatment_type: str | None = None,
+            fetch=_fetch, retries: int = 2, timeout: float = 20.0, sleep=time.sleep) -> int:
+    """Only the number of matching studies, which is much faster than reading them."""
+    params = _view_params(plan, point, within_km, age, treatment_type) | {"fields": "NCTId", "pageSize": "1"}
+    return _request(API + "?" + urllib.parse.urlencode(params), fetch, retries, timeout, sleep).get("totalCount", 0)
+
+
+def survey(plan: Plan, point=None, within_km: int = 200, age: int | None = None, treatment_type: str | None = None,
+           fetch=_fetch, retries: int = 2, timeout: float = 40.0, sleep=time.sleep) -> dict:
+    """What the matching studies cover: how many have each condition, kind of treatment and phase. Reads up to 5,000 studies."""
+    params = _view_params(plan, point, within_km, age, treatment_type) | {
+        "fields": "NCTId,ConditionMeshTerm,InterventionType,Phase", "pageSize": str(PAGE_SIZE)}
+    conditions, kinds, phases, read, total = Counter(), Counter(), Counter(), 0, 0
+    for _ in range(5):
+        payload = _request(API + "?" + urllib.parse.urlencode(params), fetch, retries, timeout, sleep)
+        total = payload.get("totalCount", total)
+        for raw in payload.get("studies", ()):
+            section = raw.get("protocolSection", {})
+            read += 1
+            conditions.update({m["term"] for m in raw.get("derivedSection", {}).get("conditionBrowseModule", {}).get("meshes", ())})
+            kinds.update({i["type"] for i in section.get("armsInterventionsModule", {}).get("interventions", ()) if i.get("type")})
+            phases.update(p for p in section.get("designModule", {}).get("phases", ()) if p != "NA")
+        if not payload.get("nextPageToken"):
+            break
+        params["pageToken"] = payload["nextPageToken"]
+    return {"total": total, "read": read, "conditions": conditions.most_common(8), "kinds": kinds.most_common(6), "phases": sorted(phases.items())}
+
+
+def explore(plan: Plan, point=None, within_km: int = 200, age: int | None = None, treatment_type: str | None = None,
+            fetch=_fetch, retries: int = 2, timeout: float = 40.0, sleep=time.sleep) -> dict:
+    """Matching studies with their sites. With a point, the studies with the nearest open site come first."""
+    params = _view_params(plan, point, within_km, age, treatment_type) | {"fields": SITE_FIELDS, "pageSize": str(PAGE_SIZE if point else 200)}
     url = API + "?" + urllib.parse.urlencode(params)
     payload = _request(url, fetch, retries, timeout, sleep)
     if "totalCount" not in payload:

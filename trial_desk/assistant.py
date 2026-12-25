@@ -52,7 +52,7 @@ WRITE = """Answer the user's message from the clinical trial records below. The 
 
 Message: <message>{question}</message>
 Search: {current}
-Records: {records}"""
+{breakdown}Records: {records}"""
 
 
 @dataclass(frozen=True)
@@ -128,12 +128,17 @@ def _parse_reply(reply: str):
     raise PlanError("action must be search, study or refuse")
 
 
-def write_answer(call, question: str, view: View | None, records: list[dict], one_study: bool = False) -> str | None:
+def write_answer(call, question: str, view: View | None, records: list[dict], one_study: bool = False,
+                 breakdown: dict | None = None) -> str | None:
     """A short answer that cites only the records it was given. None when it cites none of them."""
     shape = ("Up to 6 short lines, each starting with \"- \"." if one_study else
              "2 to 4 short sentences, 80 words at most: what kinds of trials these are and what differs between them. Group similar "
              "trials. Do not describe every one. Mention distance when it is given.")
-    reply = call(WRITE.format(shape=shape, question=question.replace("</message>", ""),
+    if breakdown:
+        shape = ("The search is broad and the records are only examples. First say in 1 or 2 short sentences what the whole set covers, using "
+                 "the breakdown and words such as \"most\" or \"some\", without numbers or a citation. Then give 2 or 3 records as "
+                 "examples, in one sentence each. 80 words at most.")
+    reply = call(WRITE.format(shape=shape, breakdown=f"Breakdown of all matching trials: {json.dumps(breakdown)}\n" if breakdown else "", question=question.replace("</message>", ""),
                               current=json.dumps(view.to_dict()) if view else "none", records=json.dumps(records)))
     known = {r["nct_id"] for r in records}
     if set(NCT.findall(reply)) - known:

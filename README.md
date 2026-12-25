@@ -6,6 +6,8 @@ Search clinical trials in plain English, with live results from ClinicalTrials.g
 
 Ask a question such as "Cystic fibrosis trials near Lyon for a 12-year-old". The page writes a short answer with numbered sources, lists the trials with the nearest open site first, and shows them on a map. A follow-up such as "Only the ones testing a drug" changes the same search. Select a trial to read its record, or ask what taking part would involve.
 
+A broad question such as "clinical trials for IBD" matches hundreds of trials. The page then counts what they test and their phases, and asks one question to narrow them, such as Crohn disease or ulcerative colitis. Those counts come from the registry, not from the model.
+
 A language model does two things: it turns each message into search filters, and it writes the short answer from the registry records it is given. Code checks the filters, runs the search, measures the distances and counts the trials. An answer that cites a trial outside those records is not shown. The model can still misread a question or a record, so the filters stay on screen and can be edited, and every trial links to its official record.
 
 The [results](#results) below test the command line, which uses an earlier prompt. The page's conversation and written answers have not been scored yet, and neither have the free models it uses by default.

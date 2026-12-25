@@ -10,7 +10,7 @@ import pytest
 
 from trial_desk.assistant import for_answer, parse_view, write_answer
 from trial_desk.plan import Plan, PlanError
-from trial_desk.registry import RegistryError, explore, locate, study_detail
+from trial_desk.registry import RegistryError, explore, locate, study_detail, survey
 from trial_desk.web import Desk, Limits, Unavailable, cached, make_handler, openrouter
 
 ASTHMA = {"condition": "asthma", "status": ["RECRUITING"]}
@@ -165,6 +165,27 @@ def test_an_open_site_outside_the_radius_is_not_offered():
     fetch = lambda url, timeout: {"totalCount": 1, "studies": [record("NCT00000001", ("Lyon", "COMPLETED", 45.7), ("Paris", "RECRUITING", 48.8))]}
     near = explore(Plan("count", condition="asthma"), (45.7, 4.8), 200, fetch=fetch)["studies"][0]["near"]
     assert near["city"] == "Lyon" and near["lat"] == 45.7 and not near["open"]
+
+
+def test_a_survey_counts_each_study_once_over_all_pages():
+    raw = {"derivedSection": {"conditionBrowseModule": {"meshes": [{"term": "Crohn Disease"}]}}, "protocolSection": {
+        "armsInterventionsModule": {"interventions": [{"type": "DRUG"}, {"type": "DRUG"}]}, "designModule": {"phases": ["PHASE2"]}}}
+    fetch = lambda url, timeout: {"studies": [raw]} if "pageToken=x" in url else {"totalCount": 2, "studies": [raw], "nextPageToken": "x"}
+    result = survey(Plan("count", condition="ibd"), fetch=fetch)
+    assert result["read"] == 2 and result["kinds"] == [("DRUG", 2)] and result["conditions"] == [("Crohn Disease", 2)]
+
+
+def test_a_broad_search_offers_only_conditions_inside_it():
+    totals = {"ibd": 500, "Crohn Disease": 220, "Ulcerative Colitis": 210, "Psoriasis": 900}
+    count = lambda plan, *rest: totals[plan.condition]
+    explore = lambda plan, *rest: found() | {"total": count(plan)}
+    counts = {"total": 500, "read": 500, "kinds": [("DRUG", 9)], "phases": [],
+              "conditions": [("Crohn Disease", 200), ("Colitis, Ulcerative", 190), ("Psoriasis", 60)]}
+    prompts = []
+    desk = Desk(lambda p: prompts.append(p) or "Most test drugs. One is [NCT00000001].", explore, never, never, lambda *a: counts, count)
+    cover = desk.cover(parse_view({"condition": "ibd"}))
+    assert cover["ask"] == "condition" and [o["label"] for o in cover["options"]] == ["Crohn Disease", "Ulcerative Colitis"]
+    assert desk.answer("ibd trials", {"condition": "ibd"}, None)["text"] and "Breakdown of all matching trials" in prompts[0]
 
 
 def test_a_city_is_found_from_study_sites():

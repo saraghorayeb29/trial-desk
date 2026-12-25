@@ -51,7 +51,8 @@ async function ask(text) {
       if (data.outcome === "study" || data.studies.length) {
         body.replaceChildren(el("p", { class: "wait" }, "Reading the trials"));
         const view = state.view;
-        post("api/answer", { question: text, view, nct_id: data.nct_id }).then(a => a.text ? body.replaceChildren(...prose(a.text)) : body.replaceChildren(), e => body.replaceChildren(el("p", { class: "small" }, `No written answer: ${e.message}`)));
+        const covered = data.outcome === "answered" ? state.cover : null;
+        Promise.resolve(covered).then(() => post("api/answer", { question: text, view, nct_id: data.nct_id })).then(a => a.text ? body.replaceChildren(...prose(a.text)) : body.replaceChildren(), e => body.replaceChildren(el("p", { class: "small" }, `No written answer: ${e.message}`)));
       } else body.replaceChildren(el("p", {}, "No trial matches all of that."));
     }
   } catch (e) { body.replaceChildren(el("p", {}, e.message)); }
@@ -70,6 +71,22 @@ function prose(text) {
     else out.push(el("p", {}, inline(line)));
   }
   return out;
+}
+
+async function narrow(label, patch) {  // a choice under a broad search: no model is needed to read it
+  if (state.busy) return;
+  state.busy = true; document.querySelectorAll(".ask button").forEach(b => b.disabled = true);
+  const before = state.data;
+  await change(patch);
+  if (state.data !== before) {
+    document.querySelectorAll(".turn").forEach(t => t.classList.add("old"));
+    const body = el("div", {}, el("p", { class: "wait" }, "Reading the trials")), view = state.view;
+    const turn = el("article", { class: "turn" }, el("h2", {}, label), body);
+    $("#thread").append(turn); turn.scrollIntoView({ block: "start" }); state.history.push(label);
+    if (!state.data.studies.length) body.replaceChildren(el("p", {}, "No trial matches all of that."));
+    else Promise.resolve(state.cover).then(() => post("api/answer", { question: label, view })).then(a => body.replaceChildren(...(a.text ? prose(a.text) : [])), e => body.replaceChildren(el("p", { class: "small" }, `No written answer: ${e.message}`)));
+  }
+  state.busy = false; document.querySelectorAll(".ask button").forEach(b => b.disabled = false);
 }
 
 /* Filters */
@@ -109,7 +126,31 @@ function filters() {
 function show(data) {
   state.view = data.view; state.data = data; state.shown = 20;
   history.replaceState(null, "", "#" + encodeURIComponent(JSON.stringify(data.view)));
+  document.querySelectorAll(".turn .cite").forEach(c => c.textContent = number(c.dataset.id) || c.dataset.id);  // the list changed, so the numbers do too
   filters(); list(); draw();
+  $("#cover").replaceChildren(); state.cover = data.total > 30 ? cover(data) : null;
+}
+async function cover(data) {  // what a broad search covers, and one question to narrow it
+  let c;
+  try { c = await post("api/cover", { view: data.view }); } catch { return; }
+  if (state.data !== data) return;
+  const bars = (title, rows, names, pick) => {
+    rows = rows.filter(([k]) => names[k]); if (rows.length < 2) return null;
+    const most = Math.max(...rows.map(r => r[1]));
+    return el("div", { class: "bars" }, el("h3", {}, title), rows.map(([k, n]) => {
+      const bar = el("i"); bar.style.width = `${n / most * 100}%`;
+      return el("button", { onclick: () => change(pick(k)), title: `Show only: ${names[k]}` }, el("span", {}, names[k]), el("b", {}, bar), el("em", {}, n.toLocaleString("en-GB")));
+    }));
+  };
+  const box = $("#cover");
+  if (c.ask === "condition") box.append(el("div", { class: "narrow" }, el("h3", {}, "Which one are you interested in?"), el("div", { class: "options" }, c.options.map(o => el("button", { class: "pill", onclick: () => narrow(o.label, o.view) }, `${o.label} (${o.total.toLocaleString("en-GB")})`)))));
+  if (c.ask === "place") {
+    const input = el("input", { "aria-label": "City", placeholder: "City", maxlength: "60" });
+    box.append(el("form", { class: "narrow", onsubmit: e => { e.preventDefault(); if (input.value.trim()) narrow(`Near ${input.value.trim()}`, { city: input.value.trim(), city_country: null, within_km: 200 }); } }, el("h3", {}, "Where are you?"), el("div", { class: "options" }, input, el("button", { class: "pill" }, "Show the nearest"))));
+  }
+  const charts = [data.view.treatment_type ? null : bars("What they test", c.kinds, KINDS, k => ({ treatment_type: k })), data.view.phase ? null : bars("Phase", c.phases, PHASES, k => ({ phase: [k] }))].filter(Boolean);
+  if (charts.length) box.append(el("div", { class: "charts" }, charts));
+  if (c.read < c.total) box.append(el("p", { class: "small" }, `Bars cover the first ${c.read.toLocaleString("en-GB")} trials.`));
 }
 function list() {
   const { studies, total, place, instead } = state.data, box = $("#results");

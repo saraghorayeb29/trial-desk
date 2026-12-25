@@ -17,7 +17,7 @@ import urllib.request
 
 from .assistant import NCT, SHOWN, View, for_answer, parse_view, read_message, write_answer
 from .plan import PlanError
-from .registry import RegistryError, explore, locate, study_detail
+from .registry import RegistryError, explore, locate, matches, study_detail, survey
 from .service import REFUSAL_TEXT
 
 STATIC = Path(__file__).with_name("static")
@@ -31,6 +31,7 @@ POLICY = (f"default-src 'self'; connect-src 'self' {TILES}; img-src 'self' data:
 STUDY_PATH = re.compile(r"/api/study/(NCT\d{8})")
 MODELS = "z-ai/glm-5.3:free,google/gemma-4-31b-it:free"
 MAX_QUESTION, MAX_BODY, CACHE_SECONDS, MAX_LISTED = 300, 8000, 600, 200
+BROAD = 30  # above this many matches, the page shows what they cover and asks one question
 
 
 class Unavailable(RuntimeError):
@@ -96,9 +97,9 @@ def cached(function, size: int):
 class Desk:
     """The three things the page asks for: read a message, run filters, and write an answer from the records found."""
 
-    def __init__(self, call, explore=explore, locate=locate, detail=study_detail):
-        self.call, self.explore, self.locate = call, explore, locate
-        self.find, self.detail = cached(self._find, 32), cached(detail, 128)
+    def __init__(self, call, explore=explore, locate=locate, detail=study_detail, survey=survey, matches=matches):
+        self.call, self.explore, self.locate, self.survey, self.matches = call, explore, locate, survey, matches
+        self.find, self.detail, self.cover = cached(self._find, 32), cached(detail, 128), cached(self._cover, 32)
 
     def _find(self, view: View) -> dict:
         place = None
@@ -155,6 +156,30 @@ class Desk:
             totals = list(pool.map(total, options))
         return [{"label": label, "view": v.to_dict(), "total": n} for (label, v), n in zip(options, totals) if n]
 
+    def _cover(self, view: View) -> dict:
+        """What a broad search covers, and the one question that would narrow it most."""
+        place = self.find(view)["place"]
+        point = (place["lat"], place["lon"]) if place else None
+        found = self.survey(view.plan, point, view.within_km, view.age, view.treatment_type)
+        scale = found["total"] / max(found["read"], 1)
+
+        def option(item):
+            # "Colitis, Ulcerative" reads better as "Ulcerative Colitis"
+            label = " ".join(reversed(item[0].split(", ")))
+            try:
+                narrower = parse_view(view.to_dict() | {"condition": label})
+                return {"label": label, "view": narrower.to_dict(), "total": self.matches(narrower.plan, point, view.within_km, view.age, view.treatment_type)}, item[1] * scale
+            except (RegistryError, PlanError):
+                return None
+        common = [c for c in found["conditions"] if c[1] >= found["read"] / 10][:4] if view.plan.condition else []
+        with ThreadPoolExecutor(4) as pool:
+            tried = [x for x in pool.map(option, common) if x]
+        # Keep a condition only when searching for it stays inside this search.
+        options = [o for o, labelled in tried if o["total"] < found["total"] * .9 and o["total"] <= labelled * 1.5]
+        ask = "condition" if len(options) > 1 else "place" if not (view.city or view.plan.country) else None
+        return {"total": found["total"], "read": found["read"], "kinds": found["kinds"], "phases": found["phases"], "ask": ask,
+                "options": options if ask == "condition" else []}
+
     def answer(self, question: str, filters, nct_id) -> dict:
         view = parse_view(filters) if filters else None
         if nct_id:
@@ -164,7 +189,14 @@ class Desk:
             record = record | {"description": record["description"][:4000], "criteria": record["criteria"][:5000],
                                "sites": [f"{x['facility']}, {x['city']}, {x['country']}" for x in record["sites"][:15]]}
             return {"text": write_answer(self.call, question, view, [record], one_study=True)}
-        studies = self.find(view)["studies"][:SHOWN] if view else []
+        found = self.find(view) if view else {"total": 0, "studies": []}
+        if found["total"] > BROAD:
+            cover = self.cover(view)
+            picked = {s["nct_id"]: s for kind, _ in cover["kinds"] for s in [s for s in found["studies"] if kind in s["treatment_types"]][:2]}
+            records = list(picked.values())[:SHOWN] or found["studies"][:SHOWN]
+            breakdown = {k: cover[k] for k in ("total", "kinds", "phases")} | {"conditions": [[o["label"], o["total"]] for o in cover["options"]]}
+            return {"text": write_answer(self.call, question, view, [for_answer(s, view.plan.country) for s in records], breakdown=breakdown)}
+        studies = found["studies"][:SHOWN]
         return {"text": write_answer(self.call, question, view, [for_answer(s, view.plan.country) for s in studies]) if studies else None}
 
 
@@ -217,6 +249,8 @@ def make_handler(desk: Desk, limits: Limits):
                 limits.visit(self.visitor())
                 if self.path == "/api/search":
                     return self.reply_json(200, desk.search(parse_view(data.get("view"))))
+                if self.path == "/api/cover":
+                    return self.reply_json(200, desk.cover(parse_view(data.get("view"))))
                 if self.path not in ("/api/ask", "/api/answer"):
                     return self.reply_json(404, {"message": "Not found."})
                 question = " ".join(str(data.get("question", "")).split())

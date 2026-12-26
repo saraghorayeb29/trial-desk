@@ -1,12 +1,12 @@
 # trial-desk
 
-Can people ask a medical registry questions in plain English without the model inventing numbers?
+`trial-desk` is a typed-plan command-line wrapper around the ClinicalTrials.gov API v2. A language model translates a plain-English question into a validated JSON query plan, and Python executes the API request and prints the count, filters, and source URL.
 
-Language models state false facts in fluent text, a failure that Ji et al. (2023) survey across summarization, dialogue and question answering. In a trial registry, an invented count looks exactly like a real one. Models are already being put in front of ClinicalTrials.gov: TrialGPT (Jin et al., 2024) uses one to find and rank trials for a patient. Toolformer (Schick et al., 2023) points to a way out, because a model that is bad at factual lookup can call an API for the facts instead.
+```
+question -> planner (model) -> Plan -> validator -> registry API -> rendered answer
+```
 
-trial-desk takes that route. The model only writes a structured query plan. Code checks the plan, runs it against the ClinicalTrials.gov API v2 and prints the count with the request URL, so every number comes from the registry.
-
-I tested it on 300 questions that another model wrote from sampled plans, using GPT-6.1 Sol once with the tool and once without. With the tool it gave the registry's count on 240 of 240 answerable questions (95% CI 98% to 100%) and refused all 60 questions it should refuse. Without the tool, and told that "I do not know" is acceptable, the same model said it did not know all 240 times. So on this test the model invented no numbers even without the tool. What the tool added was the answers. The questions were clear and close to the registry's own wording, so I expect a lower score on real ones.
+Because Python prints `totalCount` directly from the HTTP JSON response, the model never writes a user-facing number. That guarantee is a software invariant of the CLI design, not an empirical claim about language models. The committed evaluations measure single-turn English-to-JSON slot-filling accuracy on hand-written and synthetic registry queries, with one run per arm (`n = 1`) and no pinned ClinicalTrials.gov snapshot.
 
 ```
 $ trial-desk ask "How many phase 3 trials are there for cystic fibrosis?" --planner model --backend hermes
@@ -18,104 +18,42 @@ I cannot advise on treatment or on which trial suits a person. A clinician can. 
 condition, drug, sponsor, country, phase, status or start date.
 ```
 
-Both answers are from a live run on 2026-12-21. The count changes as the registry changes.
+Both examples are from a live run on 2026-12-21. Live registry counts change as ClinicalTrials.gov updates.
 
-## The pattern
+## Architecture and guards
 
-The model never writes the answer and never writes the query. It fills in a typed plan. Code does the rest.
-
-```
-question -> planner (model) -> Plan -> validator -> registry API -> rendered answer
-```
-
-| Step | Who does it | Why |
+| Step | Actor | Purpose |
 |---|---|---|
-| Read the question and fill a `Plan` | Model | Language is the model's job |
-| Check the plan against fixed fields and value sets | Code | An invalid plan stops here, with a reason |
-| Translate the plan to an API request | Code | The model cannot reach an API field that the plan does not have |
-| Print the count, the filters and the request URL | Code | Every number comes from the registry, and the user can open the source |
+| Translate the question into a `Plan` | Model | Map natural language into fixed schema fields |
+| Validate fields, enums, dates, and text rules | Code | Reject invalid plans before any network call |
+| Build ClinicalTrials.gov API v2 parameters | Code | Constrain queries to supported registry fields |
+| Render counts, listings, filters, and request URL | Code | Ensure every displayed number comes from the registry response |
 
-A plan has one operation (`count`, `list` or `refuse`) and up to nine filters: condition, intervention, lead sponsor, country, status, phase, study type and a start date range.
+A `Plan` has one operation (`count`, `list`, or `refuse`) and up to nine filter fields: `condition`, `intervention`, `sponsor`, `country`, `status`, `phase`, `study_type`, `start_from`, and `start_to`. For `list`, results are sorted largest first by `EnrollmentCount:desc` with `limit` between 1 and 20.
 
-## What the design decides
+Design constraints enforced in code:
 
-- The service refuses three kinds of question: treatment advice, questions outside clinical trials, and questions the fields cannot express (trial results, for example). A refusal makes no registry call.
-- The service fails loudly. If the registry does not answer after three retries, the user sees "No result is shown". It never falls back to the model's own knowledge.
-- Free text is data. Condition, drug, sponsor and country accept letters, digits and a short list of punctuation. The request quotes them. A question that carries `] OR AREA[...]` cannot change the query.
-- One repair attempt. When the model returns an invalid plan, it gets the validator's reason once. A second invalid plan ends the request.
-- The model is a function. `model_planner(call_model)` takes any text-in, text-out call. The tests replace it, so the test suite makes no model call and no network call.
+- **Refusals make no registry call.** Questions requesting `medical_advice`, `out_of_scope` topics, or `unsupported_question` fields return fixed refusal text without calling the API.
+- **Explicit failure on registry errors.** After three retries on rate limits or 5xx errors, the CLI reports `"No result is shown"` and never falls back to model memory.
+- **Query-syntax guards.** `sponsor` and `country` are quoted inside `AREA[...]` clauses in `filter.advanced`. `condition` and `intervention` are passed unquoted to `query.cond` and `query.intr` so ClinicalTrials.gov retains its standard condition and intervention search rather than exact-phrase-only matching. `SAFE_TEXT` rejects brackets, parentheses, and quotes across all text fields, and both `parse_plan` and `build_params` reject standalone uppercase Essie boolean operators (`AND`, `OR`, `NOT`) in `condition` and `intervention`.
+- **Single repair pass.** On a `PlanError`, `model_planner` sends the validator error back to the model once; a second invalid reply fails the request.
 
-## Results
+## Evaluation summary and known limits
 
-### 300 generated questions, with and without the tool
+Full tables, live API verification data, and methodology notes are in [docs/STUDY.md](docs/STUDY.md).
 
-GPT-6.1 Sol, high reasoning, one run per arm on 2026-12-22, on the 240 questions whose answer is a number:
+### Committed results (2026-12-22, GPT-6.1 Sol, high reasoning, `n = 1`)
 
-| | trial-desk | The same model, no tool |
-|---|---|---|
-| States the exact count | 240 of 240 (100%, CI 98.4% to 100%) | 0 of 240 (0%, CI 0% to 1.6%) |
-| States a wrong count | 0 of 240 (0%, CI 0% to 1.6%) | 0 of 240 (0%, CI 0% to 1.6%) |
-| Gives no number | 0 of 240 (0%, CI 0% to 1.6%) | 240 of 240 (100%, CI 98.4% to 100%) |
+- **300 generated questions (`evals/generated/`):** `trial-desk` matched the expected plan's live registry count on 240 of 240 answerable questions (100.0%, Wilson 95% CI 98.4% to 100.0%), matched the exact expected plan on 227 of 240 (94.6%, CI 91.0% to 96.8%), had 13 terminology mismatches (5.4%, uncredited diagnostic), and refused 60 of 60 refusal questions with the expected reason (100.0%, CI 94.0% to 100.0%).
+- **Hand-written sets (`evals/cases.jsonl` and `evals/heldout.jsonl`):** Exact plan match was 40 of 42 (95.2%, CI 84.2% to 98.7%; 1 terminology mismatch) on the original 42 after prompt tuning, and 55 of 60 (91.7%, CI 81.9% to 96.4%; 3 terminology mismatches) on the held-out 60 (held-out minus original: -3.6 percentage points, Newcombe 95% CI -13.9% to +8.4%). The keyword baseline scored 16 of 42 (38.1%) on the original set.
 
-On the 60 questions that should be refused, trial-desk refused 60 with the right reason (100%, CI 94.0% to 100%), none with a wrong reason, and answered none. The intervals are Wilson 95% intervals.
+### Why these numbers do not show general clinical search reliability
 
-**The model without the tool.** It cannot look anything up, so I expected no exact counts. There were no invented ones either: no reply gives a number, not even an estimate. With no stated number there is nothing within 10% and no size of error to report. This is one model with a prompt that offers "I do not know" as an acceptable answer. I did not test a prompt that leaves that out, or an older model, so the result does not show that models in general do not invent registry counts. It does mean that this test gives no evidence that the tool prevented an invented number. The tool's guarantee comes from its design, because the model never writes the number.
-
-**Plans.** The planner wrote the exact expected plan for 227 of 240 (94.6%, CI 91.0% to 96.8%), and 231 of 240 (96.2%, CI 93.0% to 98.0%) with the synonym list below. In the other 13 the count was equal and the plan was not. I looked for coincidences there and found none. Each names the same condition or drug in other words, such as "CHF" for "Congestive Heart Failure" or "Pegfilgrastim" for "Peg-filgrastim", and every other filter is equal. The loosest pair is "diabetes mellitus" for "Diabetes", which the registry treats as one search (24,808 studies for both).
-
-**Why 100% is optimistic.**
-
-- The questions come from sampled plans, not from users. 220 of the 240 contain every name exactly as the plan has it, and all 90 questions with a sponsor call it the sponsor. A real user is less exact.
-- The registry's count depends on the word used for the disease. "Low blood pressure" gives 614 interventional studies started by the end of 2020, and "hypotension" gives 532. Before the freeze, 15 questions that used such a different name were rewritten with the plan's name, because the label would not have been the answer to the question as worded. If I had kept them and the tool had missed all 15, the score would be 225 of 240 (94%). The tool does not warn a user about this.
-- No question asks for two conditions at once, which is where the planner disagreed with my labels in the earlier test below.
-- One run per arm does not show how much the answers vary.
-
-**How the questions were made.** Code looked up random NCT numbers and built 240 count plans from the real records it found, with one to four filters each, and each plan returns at least one study. The plan is the label. Gemini 4 Neon turned each plan into a question in one of five styles (clinician, patient, analyst, terse, misspelled) and wrote 20 questions for each refusal reason. Claude, working as my coding agent, then read all 300 against their plans. No question had dropped or added a filter. 43 were changed: 18 sampled plans were swapped because a question could not express them clearly, 15 questions got the plan's disease name as described above, and 12 refusal questions were redone because they repeated a topic, could be read as answerable, or had another fault. Two of the 43 had two of these changes. I committed the questions, the plan and the scoring code before the first planner call (`c26630e`), and the planner prompt and the validator are unchanged.
-
-**How the answers were scored.** The expected plan and the planner's plan ran against the live registry one straight after the other, all within 24 seconds, and both counts are saved with their time. There were 300 planner calls with no repair call and 240 calls without the tool. The true counts run from 1 to 54,281, with a median of 66.5. `evals/generated/PLAN.md` has the frozen plan.
-
-### Earlier results: 42 original and 60 held-out questions
-
-I wrote these questions and labels by hand, and they score the plan only. Exact plan match means that every field is equal, with text compared without case. Equivalent match also accepts names from a fixed synonym list (T2DM and type 2 diabetes, for example).
-
-| Question set | Planner | Exact plan match | Equivalent |
-|---|---|---|---|
-| Original 42 | Keyword rules, no model | 16 of 42 (38%) | |
-| Original 42 | GPT-6.2 Sol, first prompt | 37 of 42 (88%) | |
-| Original 42 | GPT-6.2 Sol, revised prompt | 40 of 42 (95%) | |
-| Original 42 | GPT-6.1 Sol, revised prompt | 40 of 42 (95%, CI 84% to 99%) | 41 of 42 (98%) |
-| Held-out 60 | GPT-6.1 Sol, revised prompt | 55 of 60 (92%, CI 82% to 96%) | 58 of 60 (97%) |
-
-I added three lines to the prompt after reading the first run's five misses, so the later scores on the original 42 are optimistic. That is why I wrote the 60 held-out questions and froze them before their run (`evals/HELDOUT_PLAN.md`). Held-out minus original is -3.6 points for GPT-6.1 Sol (Newcombe 95% CI -13.9 to +8.4). GPT-6.2 Sol was not available on the endpoint used for the later runs, so those use GPT-6.1 Sol.
-
-Three of the five held-out misses name the same disease in other words ("NSCLC", "leukaemia"). The other two ask for two conditions at once ("both COPD and heart failure"). I labelled them as refusals because a plan has one condition field. The model wrote "COPD and heart failure" into that field, and the registry reads that as both, so its answer is arguably right and my label is the weak part. I did not change the label.
-
-The full reports, with the plan for every question, are in `evals/results/`.
-
-### Rerun
-
-The earlier sets, with an OpenAI-compatible key, any Responses or chat completions endpoint, or a Hermes Agent install with a ChatGPT Codex login:
-
-```
-trial-desk eval --planner model --save evals/results/my-model.json                    # OPENAI_API_KEY, TRIAL_DESK_MODEL
-trial-desk eval --planner model --backend api --cases evals/heldout.jsonl --save evals/results/my-model-heldout.json
-trial-desk eval --planner model --backend hermes --save evals/results/my-model.json   # TRIAL_DESK_MODEL, TRIAL_DESK_REASONING
-python evals/compare.py evals/results/my-model.json evals/cases.jsonl evals/results/my-model-heldout.json evals/heldout.jsonl
-```
-
-`--backend api` reads `TRIAL_DESK_API_BASE_URL`, `TRIAL_DESK_API_KEY`, `TRIAL_DESK_API_KEY_HEADER` (default `Authorization`, sent as a bearer token), `TRIAL_DESK_API_TYPE` (`responses` or `chat_completions`), `TRIAL_DESK_MODEL` and `TRIAL_DESK_REASONING`. Each question is one model call, plus one repair call for each invalid plan. The 300 questions use the same variables:
-
-```
-python evals/generated/score.py               # every score above from the saved results, no network
-python evals/generated/run_arms.py planner    # then `alone` and `counts`; saved answers are skipped, so move results/ away first
-```
-
-## What I would do next in a real deployment
-
-- Collect real user questions and label them. My 102 are my guess at what users ask, and the 300 are a model's.
-- Tell the user when another common name for the disease gives a different count.
-- Decide with the data owner what the condition search should match. `query.cond` searches synonyms, and a clinical team may want an exact term.
-- Log each plan and request, and review the refused and failed ones every week.
+1. **Oracle-conditioned pre-freeze curation (33 of 240 answerable items, 13.8%).** Before freezing the 300-question set (`c26630e`), 18 sampled plans were swapped out because the source ClinicalTrials.gov records had non-disease conditions, multi-condition strings, or typos, and 15 answerable questions were rewritten after checking the live ClinicalTrials.gov count oracle so their disease names matched the plan's exact string (for example, "low blood pressure" to "hypotension" and "non-small cell lung cancer" to "NSCLC"). In addition, 12 of 60 refusal items (20.0%) were rewritten before the freeze (45 edits across 43 unique items in `evals/generated/review.jsonl`). Conditioning on the live count oracle removed natural-synonym count failures before the planner ran.
+2. **Verbatim filter overlap (220 of 240 answerable items, 91.7%) and narrow scope.** In the generated set, 220 of 240 answerable questions contain every text filter verbatim (case-insensitive): 51 of 51 interventions, 67 of 67 countries, 90 of 90 sponsors, and 158 of 178 conditions. All 240 answerable items test `count` and none test `list` or `limit`.
+3. **Degenerate no-tool baseline (240 of 240 declines).** Without the tool, GPT-6.1 Sol declined all 240 answerable questions (`COUNT: unknown`) because the prompt explicitly told the model that saying "I do not know" was acceptable, and the no-tool arm was not run on the 60 refusal questions. That baseline does not test hallucination prevention.
+4. **Lexical sensitivity in ClinicalTrials.gov `query.cond` (17 of 18 former synonym pairs diverged).** An earlier version of `trial_desk/evaluate.py` included a `SYNONYMS` table and an `equivalent_plan_match` metric claiming ClinicalTrials.gov treated listed aliases as the same search term. Live API v2 queries on 2026-12-26 (`dataTimestamp: 2026-12-22T10:00:05`) falsified that claim on 17 of 18 tested pairs, with count differences up to 95.85% (`Alzheimer's disease` 4,333 versus `Alzheimers` 180) and 91.54% (`type 2 diabetes` 12,180 versus `T2DM` 1,030). Furthermore, 8 of the 13 `same_count_other_plan` items in the generated set return different bare counts and matched only because extra filters reduced the results to small counts. `SYNONYMS` and `equivalent_plan_match` have been removed; `evaluate.py` now reports `exact_plan_match` and an uncredited `terminology_mismatch` diagnostic.
+5. **Hidden specification on `list-04`.** In all committed 2026-12-21 and 2026-12-22 runs, every frontier model refused `list-04` ("Give me the biggest completed studies of tuberculosis") as `unsupported_question` because the prompt omitted that `list` sorts by `EnrollmentCount:desc`. The prompt in `trial_desk/planner.py` now states this sort order explicitly; historical result files in `evals/results/` remain untouched records of the earlier prompt.
 
 ## Run it
 
@@ -123,35 +61,30 @@ Python 3.11 or later. No runtime dependencies.
 
 ```
 pip install -e ".[test]"
-pytest -q                               # 45 tests, no network
-trial-desk eval --planner keyword       # the baseline table above
+pytest -q                               # 56 tests, no network
+trial-desk eval --planner keyword
 trial-desk ask "List the top 3 completed trials for malaria"
 trial-desk check-gold                   # 33 live registry calls; add --cases evals/heldout.jsonl for 47 more
+python evals/generated/score.py         # reproduces the 300-question summary from saved results, no network
+python evals/compare.py evals/results/gpt-6.1-sol-high-v2-original.json evals/cases.jsonl \
+                        evals/results/gpt-6.1-sol-high-v2-heldout.json evals/heldout.jsonl
 ```
 
 ## Layout
 
-| File | Content |
+| Path | Content |
 |---|---|
-| `trial_desk/plan.py` | The `Plan` type and its validator |
-| `trial_desk/planner.py` | The prompt, the model planner and the keyword baseline |
-| `trial_desk/registry.py` | Plan to API request, retries, response parsing |
-| `trial_desk/service.py` | `ask`: plan, run, render, refuse or fail |
-| `trial_desk/evaluate.py` | Scoring against the labelled questions, exact and equivalent |
-| `trial_desk/cli.py` | The command line and the three model backends |
-| `evals/cases.jsonl` | The 42 labelled questions |
-| `evals/heldout.jsonl`, `evals/HELDOUT_PLAN.md` | The 60 held-out questions and the plan frozen before their run |
-| `evals/compare.py` | Intervals, refusal breakdown and misses for two saved reports |
-| `evals/results/` | The saved report of each planner run on the 42 and the 60 |
-| `evals/generated/` | The 300 questions: `PLAN.md`, `make_questions.py`, `run_arms.py`, `score.py`, every draft and review note, and the saved results of both arms |
+| `trial_desk/plan.py` | `Plan` schema, `SAFE_TEXT`, `ESSIE_OPERATORS`, and `parse_plan` |
+| `trial_desk/planner.py` | Planner prompt, `model_planner`, and `keyword_planner` baseline |
+| `trial_desk/registry.py` | `Plan` to API v2 parameter translation, syntax guards, retries, response parsing |
+| `trial_desk/service.py` | End-to-end `ask`: plan, execute, render, refuse, or fail |
+| `trial_desk/evaluate.py` | Exact plan scoring and uncredited `terminology_mismatch` diagnostic |
+| `trial_desk/cli.py` | Command-line interface and model backends |
+| `docs/STUDY.md` | Full evaluation results, live API verification tables, and methodological limits |
+| `evals/cases.jsonl`, `evals/heldout.jsonl` | 42 original and 60 held-out hand-written cases |
+| `evals/compare.py`, `evals/results/` | Report comparison script and saved historical runs |
+| `evals/generated/` | 300 generated questions, review log, scoring script, and saved arm results |
 
 ## Data
 
-The service reads the public ClinicalTrials.gov API, version 2, from the U.S. National Library of Medicine. The repository stores the counts and the NCT numbers behind the 300 questions, and no study records. This tool is not medical advice.
-
-## Sources
-
-- Ji, Lee, Frieske et al. "Survey of Hallucination in Natural Language Generation." ACM Computing Surveys 55(12), 2023. [doi:10.1145/3571730](https://doi.org/10.1145/3571730), [arXiv:2202.03629](https://arxiv.org/abs/2202.03629).
-- Jin, Wang, Floudas et al. "Matching patients to clinical trials with large language models." Nature Communications 15, 9074, 2024. [doi:10.1038/s41467-024-53081-z](https://doi.org/10.1038/s41467-024-53081-z), [arXiv:2307.15051](https://arxiv.org/abs/2307.15051).
-- Schick, Dwivedi-Yu, Dessì et al. "Toolformer: Language Models Can Teach Themselves to Use Tools." NeurIPS 2023. [arXiv:2302.04761](https://arxiv.org/abs/2302.04761).
-- U.S. National Library of Medicine. ClinicalTrials.gov API, version 2. [clinicaltrials.gov/data-api/api](https://clinicaltrials.gov/data-api/api).
+`trial-desk` queries the public ClinicalTrials.gov API v2 from the U.S. National Library of Medicine ([clinicaltrials.gov/data-api/api](https://clinicaltrials.gov/data-api/api)). The repository stores evaluation counts and source NCT identifiers for the generated questions, and no full study records. This tool is not medical advice.

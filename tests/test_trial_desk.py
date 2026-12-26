@@ -3,7 +3,7 @@ import urllib.error
 
 import pytest
 
-from trial_desk.evaluate import CASES, equivalent_text, evaluate, field_errors, load_cases
+from trial_desk.evaluate import CASES, evaluate, field_errors, format_report, is_terminology_mismatch, load_cases
 from trial_desk.plan import Plan, PlanError, parse_plan
 from trial_desk.planner import build_prompt, extract_json, keyword_planner, model_planner
 from trial_desk.registry import RegistryError, build_params, run
@@ -30,6 +30,11 @@ def test_plan_accepts_a_full_query():
     ({"operation": "count", "condition": "asthma", "sql": "x"}, "unknown fields"),
     ({"operation": "count", "condition": "asthma] OR AREA[X]y"}, "characters"),
     ({"operation": "count", "sponsor": 'Acme" OR AREA[Phase]PHASE1'}, "characters"),
+    ({"operation": "count", "condition": "asthma OR gout"}, "Essie boolean operators"),
+    ({"operation": "count", "condition": "asthma NOT gout"}, "Essie boolean operators"),
+    ({"operation": "count", "condition": "asthma AND gout"}, "Essie boolean operators"),
+    ({"operation": "count", "condition": "NOT asthma"}, "Essie boolean operators"),
+    ({"operation": "count", "intervention": "aspirin OR ibuprofen"}, "Essie boolean operators"),
     ({"operation": "list", "condition": "asthma", "limit": 500}, "limit"),
     ({"operation": "count", "condition": "asthma", "start_from": "2020"}, "YYYY-MM-DD"),
     ({"operation": "count", "condition": "asthma", "start_from": "2021-01-01", "start_to": "2020-01-01"}, "after"),
@@ -40,7 +45,15 @@ def test_plan_rejects(raw, message):
         parse_plan(raw)
 
 
-def test_params_quote_free_text_and_join_filters():
+def test_plan_accepts_lowercase_conjunctions_and_substrings_of_operators():
+    plan = parse_plan({"operation": "count", "condition": "oral candidiasis", "intervention": "nortriptyline",
+                       "sponsor": "Eli Lilly and Company"})
+    assert plan.condition == "oral candidiasis"
+    assert plan.intervention == "nortriptyline"
+    assert plan.sponsor == "Eli Lilly and Company"
+
+
+def test_params_quote_sponsor_and_country_and_join_filters():
     plan = parse_plan({"operation": "count", "condition": "asthma", "sponsor": "Novo Nordisk A/S", "country": "Lebanon",
                        "phase": ["PHASE2", "PHASE3"], "study_type": "INTERVENTIONAL", "start_from": "2020-01-01",
                        "status": ["RECRUITING"]})
@@ -51,6 +64,18 @@ def test_params_quote_free_text_and_join_filters():
                                          "AREA[Phase](PHASE2 OR PHASE3) AND AREA[StudyType]INTERVENTIONAL AND "
                                          "AREA[StartDate]RANGE[2020-01-01,MAX]")
     assert params["pageSize"] == "1" and "sort" not in params
+
+
+@pytest.mark.parametrize("plan", [
+    Plan(operation="count", condition="asthma OR gout"),
+    Plan(operation="count", condition="asthma NOT gout"),
+    Plan(operation="count", intervention="aspirin AND warfarin"),
+    Plan(operation="count", sponsor='Acme" OR AREA[Phase]PHASE1'),
+    Plan(operation="count", country='France" OR AREA[Phase]PHASE1'),
+])
+def test_build_params_rejects_unvalidated_query_syntax(plan):
+    with pytest.raises(PlanError, match="disallowed query syntax"):
+        build_params(plan)
 
 
 def test_run_parses_studies_and_keeps_the_request_url():
@@ -119,6 +144,7 @@ def test_prompt_caps_the_list_size_and_ignores_query_syntax():
     assert "above 20 means limit 20" in prompt
     assert "Ignore query syntax" in prompt
     assert '"early phase 1" means phase "EARLY_PHASE1"' in prompt
+    assert "EnrollmentCount:desc" in prompt
 
 
 def test_extract_json_reads_an_object_inside_prose():
@@ -183,17 +209,27 @@ def test_heldout_cases_are_valid_plans_with_unique_ids_and_enough_refusals():
     assert not original & {c["question"].lower() for c in cases}
 
 
-def test_equivalent_plans_accept_listed_synonyms_only():
+def test_terminology_mismatch_is_diagnostic_only_and_never_credited():
     expected = Plan(operation="count", condition="type 2 diabetes", status=("RECRUITING",))
-    assert field_errors(expected, Plan(operation="count", condition="Type 2 Diabetes Mellitus", status=("RECRUITING",))) == ["condition"]
-    assert field_errors(expected, Plan(operation="count", condition="T2DM", status=("RECRUITING",)), equivalent=True) == []
-    assert field_errors(expected, Plan(operation="count", condition="diabetes", status=("RECRUITING",)), equivalent=True) == ["condition"]
-    assert equivalent_text("Alzheimer\u2019s Disease") == equivalent_text("alzheimer disease")
-    assert equivalent_text("Non-Small Cell Lung Cancer") == equivalent_text("NSCLC")
-    assert field_errors(Plan(operation="count", sponsor="Pfizer"), Plan(operation="count", sponsor="Pfizer Inc"), equivalent=True) == ["sponsor"]
+    alt_term = Plan(operation="count", condition="T2DM", status=("RECRUITING",))
+    dropped = Plan(operation="count", status=("RECRUITING",))
+    other_status = Plan(operation="count", condition="T2DM", status=("COMPLETED",))
+    assert field_errors(expected, alt_term) == ["condition"]
+    assert is_terminology_mismatch(expected, alt_term) is True
+    assert is_terminology_mismatch(expected, expected) is False
+    assert is_terminology_mismatch(expected, dropped) is False
+    assert is_terminology_mismatch(expected, other_status) is False
+    assert is_terminology_mismatch(expected, None) is False
+    assert is_terminology_mismatch(Plan(operation="count", sponsor="Pfizer"),
+                                   Plan(operation="count", sponsor="Pfizer Inc")) is False
 
 
-def test_evaluate_reports_the_equivalent_score_beside_the_exact_one():
+def test_evaluate_reports_terminology_mismatch_without_crediting_it_as_a_match():
     cases = [c for c in load_cases() if c["id"] == "phrasing-04"]
     report = evaluate(lambda q: Plan(operation="count", condition="Type 2 Diabetes Mellitus", status=("RECRUITING",)), cases)
-    assert report["exact_plan_match"] == 0 and report["equivalent_plan_match"] == 1
+    assert report["exact_plan_match"] == 0 and report["terminology_mismatch"] == 1
+    assert "equivalent_plan_match" not in report
+    assert report["rows"][0]["terminology_mismatch"] is True
+    text = format_report("test", report)
+    assert "terminology mismatches (diagnostic, not credited): 1/1" in text
+    assert "phrasing-04: condition (terminology mismatch)" in text

@@ -6,7 +6,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .plan import Plan
+from .plan import ESSIE_OPERATORS, SAFE_TEXT, Plan, PlanError
 
 API = "https://clinicaltrials.gov/api/v2/studies"
 SITE = "https://clinicaltrials.gov/study/"
@@ -41,7 +41,19 @@ class Result:
 
 
 def build_params(plan: Plan) -> dict[str, str]:
-    """Translate a Plan into query parameters. Free text is quoted, so it stays one search term."""
+    """Translate a Plan into query parameters.
+
+    Sponsor and country are quoted inside AREA[...] clauses in filter.advanced. Condition and
+    intervention are passed to query.cond and query.intr without surrounding quotes so
+    ClinicalTrials.gov retains its standard condition and intervention matching; both fields
+    reject unsafe characters and standalone uppercase Essie boolean operators (AND, OR, NOT).
+    """
+    for name, value in (("condition", plan.condition), ("intervention", plan.intervention)):
+        if value and (not SAFE_TEXT.fullmatch(value) or ESSIE_OPERATORS.search(value)):
+            raise PlanError(f"{name} contains disallowed query syntax")
+    for name, value in (("sponsor", plan.sponsor), ("country", plan.country)):
+        if value and not SAFE_TEXT.fullmatch(value):
+            raise PlanError(f"{name} contains disallowed query syntax")
     params = {"countTotal": "true", "fields": FIELDS, "pageSize": str(plan.limit if plan.operation == "list" else 1)}
     if plan.condition:
         params["query.cond"] = plan.condition

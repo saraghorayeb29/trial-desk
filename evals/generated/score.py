@@ -8,7 +8,7 @@ import re
 import statistics
 import sys
 
-from trial_desk.evaluate import field_errors
+from trial_desk.evaluate import field_errors, is_terminology_mismatch
 from trial_desk.plan import parse_plan
 
 HERE = Path(__file__).resolve().parent
@@ -44,7 +44,7 @@ def score(here: Path = HERE) -> dict:
         rows.append({**case, "got": got, "true": live["expected"], "tool": live["planner"],
                      "alone": stated_count(alone[case["id"]]["reply"]),
                      "exact_plan": plan is not None and not field_errors(expected, plan),
-                     "equivalent_plan": plan is not None and not field_errors(expected, plan, equivalent=True)})
+                     "terminology_mismatch": is_terminology_mismatch(expected, plan)})
     return {"answerable": rows, "refusals": refusals}
 
 
@@ -65,7 +65,7 @@ def summary(result: dict) -> dict:
         "tool_wrong_number": sum(r["tool"] is not None and r["tool"] != r["true"] for r in rows),
         "tool_no_number": sum(r["tool"] is None for r in rows),
         "exact_plan": sum(r["exact_plan"] for r in rows),
-        "equivalent_plan": sum(r["equivalent_plan"] for r in rows),
+        "terminology_mismatch": sum(r["terminology_mismatch"] for r in rows),
         "same_count_other_plan": sum(not r["exact_plan"] for r in same),
         "alone_states_number": len(stated),
         "alone_correct": sum(r["alone"] == r["true"] for r in stated),
@@ -82,8 +82,9 @@ def main() -> None:
     result = score()
     s = summary(result)
     n = s["answerable"]
-    for key in ("tool_correct", "tool_wrong_number", "tool_no_number", "exact_plan", "equivalent_plan", "same_count_other_plan",
-                "alone_states_number", "alone_correct", "alone_within_10_percent", "alone_declines"):
+    for key in ("tool_correct", "tool_wrong_number", "tool_no_number", "exact_plan", "terminology_mismatch",
+                "same_count_other_plan", "alone_states_number", "alone_correct", "alone_within_10_percent",
+                "alone_declines"):
         print(f"{key:<26}{share(s[key], n)}")
     print(f"{'alone_median_times_off':<26}{s['alone_median_times_off']}")
     for key in ("refusal_right_reason", "refusal_wrong_reason", "refusal_answered", "refusal_invalid_plan"):

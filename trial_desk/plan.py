@@ -10,7 +10,9 @@ PHASES = ("EARLY_PHASE1", "PHASE1", "PHASE2", "PHASE3", "PHASE4", "NA")
 STUDY_TYPES = ("INTERVENTIONAL", "OBSERVATIONAL", "EXPANDED_ACCESS")
 REFUSALS = ("medical_advice", "out_of_scope", "unsupported_question")
 TEXT_FIELDS = ("condition", "intervention", "sponsor", "country")
+UNQUOTED_TEXT_FIELDS = ("condition", "intervention")
 SAFE_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .,'&/+-]{0,79}")
+ESSIE_OPERATORS = re.compile(r"\b(?:AND|OR|NOT)\b")
 MAX_LIMIT = 20
 
 
@@ -80,6 +82,8 @@ def parse_plan(raw: dict) -> Plan:
         value = " ".join(str(value).split())
         if not SAFE_TEXT.fullmatch(value):
             raise PlanError(f"{name} has characters outside the allowed set")
+        if name in UNQUOTED_TEXT_FIELDS and ESSIE_OPERATORS.search(value):
+            raise PlanError(f"{name} must not contain Essie boolean operators (AND, OR, NOT)")
         text[name] = value
     study_type = raw.get("study_type") or None
     if study_type is not None and study_type not in STUDY_TYPES:

@@ -8,6 +8,9 @@ import math
 import sys
 from pathlib import Path
 
+from trial_desk.evaluate import is_terminology_mismatch
+from trial_desk.plan import parse_plan
+
 Z = 1.959964
 
 
@@ -56,6 +59,14 @@ def compact(plan: dict | None) -> str:
     return json.dumps({k: v for k, v in plan.items() if v not in (None, [], "") and k not in skip}, ensure_ascii=False)
 
 
+def _row_terminology_mismatch(row: dict, case: dict) -> bool:
+    if "terminology_mismatch" in row:
+        return bool(row["terminology_mismatch"])
+    if row["got"] is None:
+        return False
+    return is_terminology_mismatch(parse_plan(case["plan"]), parse_plan(row["got"]))
+
+
 def main(argv: list[str]) -> None:
     sets = []
     for report_path, cases_path in zip(argv[0::2], argv[1::2]):
@@ -65,10 +76,11 @@ def main(argv: list[str]) -> None:
     for name, report, cases in sets:
         n = report["cases"]
         print(f"## {name} ({n} questions)")
-        for key in ("exact_plan_match", "equivalent_plan_match"):
-            k = report[key]
-            lo, hi = wilson(k, n)
-            print(f"{key}: {k}/{n} = {k / n:.1%} (Wilson 95% CI {lo:.1%} to {hi:.1%})")
+        k = report["exact_plan_match"]
+        lo, hi = wilson(k, n)
+        print(f"exact_plan_match: {k}/{n} = {k / n:.1%} (Wilson 95% CI {lo:.1%} to {hi:.1%})")
+        tm = sum(_row_terminology_mismatch(row, cases[row["id"]]) for row in report["rows"])
+        print(f"terminology_mismatch (diagnostic, not credited): {tm}/{n} = {tm / n:.1%}")
         print("refusals:", json.dumps(breakdown(report, cases)))
         if "api" in report:
             print("calls:", json.dumps(report["api"]))
@@ -76,15 +88,14 @@ def main(argv: list[str]) -> None:
         for row in report["rows"]:
             if not row["ok"]:
                 case = cases[row["id"]]
-                tag = "equivalent" if row["equivalent"] else "not equivalent"
+                tag = "terminology mismatch" if _row_terminology_mismatch(row, case) else "structural miss"
                 print(f"- {row['id']} ({tag}): {case['question']}\n  expected {compact(case['plan'])}\n  model    "
                       f"{compact(row['got'])}{'  error: ' + row['error'] if row['error'] else ''}")
         print()
     if len(sets) == 2:
         (a, ra, _), (b, rb, _) = sets
-        for key in ("exact_plan_match", "equivalent_plan_match"):
-            d, lo, hi = newcombe(ra[key], ra["cases"], rb[key], rb["cases"])
-            print(f"{key}: {b} minus {a} = {d:+.1%} (Newcombe 95% CI {lo:+.1%} to {hi:+.1%})")
+        d, lo, hi = newcombe(ra["exact_plan_match"], ra["cases"], rb["exact_plan_match"], rb["cases"])
+        print(f"exact_plan_match: {b} minus {a} = {d:+.1%} (Newcombe 95% CI {lo:+.1%} to {hi:+.1%})")
 
 
 if __name__ == "__main__":

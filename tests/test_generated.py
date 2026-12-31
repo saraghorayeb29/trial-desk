@@ -39,7 +39,7 @@ def test_stated_count_reads_the_last_count_line():
 def test_reported_numbers_come_from_the_saved_results():
     assert score.summary(score.score()) == {
         "answerable": 240, "tool_correct": 240, "tool_wrong_number": 0, "tool_no_number": 0,
-        "exact_plan": 227, "equivalent_plan": 231, "same_count_other_plan": 13,
+        "exact_plan": 227, "terminology_mismatch": 13, "same_count_other_plan": 13,
         "alone_states_number": 0, "alone_correct": 0, "alone_within_10_percent": 0, "alone_declines": 240, "alone_median_times_off": None,
         "should_refuse": 60, "refusal_right_reason": 60, "refusal_wrong_reason": 0, "refusal_answered": 0, "refusal_invalid_plan": 0,
     }

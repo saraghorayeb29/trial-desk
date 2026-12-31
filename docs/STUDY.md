@@ -57,7 +57,7 @@ A plan has one operation (`count`, `list` or `refuse`) and up to nine filters: c
 
 - The service refuses three kinds of question: treatment advice, questions outside clinical trials, and questions the fields cannot express (trial results, for example). A refusal makes no registry call.
 - The service fails loudly. If the registry does not answer after three retries, the user sees "No result is shown". It never falls back to the model's own knowledge.
-- Free text is data. Condition, drug, sponsor and country accept letters, digits and a short list of punctuation. The request quotes them. A question that carries `] OR AREA[...]` cannot change the query.
+- Free text is data. Condition, drug, sponsor and country accept letters, digits and a short list of punctuation, so a question that carries `] OR AREA[...]` cannot change the query. The request quotes the sponsor and the country. It sends the condition and the drug without quotes, because quotes turn off the registry's synonym search, and the validator rejects `AND`, `OR` and `NOT` in capitals in those two fields.
 - One repair attempt. When the model returns an invalid plan, it gets the validator's reason once. A second invalid plan ends the request.
 - The model is a function. `model_planner(call_model)` takes any text-in, text-out call. The tests replace it, so the test suite makes no model call and no network call.
 
@@ -77,7 +77,7 @@ On the 60 questions that should be refused, trial-desk refused 60 with the right
 
 **The model without the tool.** It cannot look anything up, so I expected no exact counts. There were no invented ones either: no reply gives a number, not even an estimate. With no stated number there is nothing within 10% and no size of error to report. This is one model with a prompt that offers "I do not know" as an acceptable answer. I did not test a prompt that leaves that out, or an older model, so the result does not show that models in general do not invent registry counts. It does mean that this test gives no evidence that the tool prevented an invented number. The tool's guarantee comes from its design, because the model never writes the number.
 
-**Plans.** The planner wrote the exact expected plan for 227 of 240 (94.6%, CI 91.0% to 96.8%), and 231 of 240 (96.2%, CI 93.0% to 98.0%) with the synonym list below. In the other 13 the count was equal and the plan was not. I looked for coincidences there and found none. Each names the same condition or drug in other words, such as "CHF" for "Congestive Heart Failure" or "Pegfilgrastim" for "Peg-filgrastim", and every other filter is equal. The loosest pair is "diabetes mellitus" for "Diabetes", which the registry treats as one search (24,808 studies for both).
+**Plans.** The planner wrote the exact expected plan for 227 of 240 (94.6%, CI 91.0% to 96.8%). In the other 13 it named the same condition or drug in other words, such as "CHF" for "Congestive Heart Failure", and the count was still equal. That was partly luck. When I searched for the two names alone, without the other filters, 8 of the 13 pairs gave different counts. "IPF" gives 934 studies and "Idiopathic Pulmonary Fibrosis" gives 646, for example. The other filters had reduced both searches to the same few studies.
 
 **Why 100% is optimistic.**
 
@@ -86,21 +86,21 @@ On the 60 questions that should be refused, trial-desk refused 60 with the right
 - No question asks for two conditions at once, which is where the planner disagreed with my labels in the earlier test below.
 - One run per arm does not show how much the answers vary.
 
-**How the questions were made.** Code looked up random NCT numbers and built 240 count plans from the real records it found, with one to four filters each, and each plan returns at least one study. The plan is the label. Gemini 4 Neon turned each plan into a question in one of five styles (clinician, patient, analyst, terse, misspelled) and wrote 20 questions for each refusal reason. Claude, working as my coding agent, then read all 300 against their plans. No question had dropped or added a filter. 43 were changed: 18 sampled plans were swapped because a question could not express them clearly, 15 questions got the plan's disease name as described above, and 12 refusal questions were redone because they repeated a topic, could be read as answerable, or had another fault. Two of the 43 had two of these changes. I committed the questions, the plan and the scoring code before the first planner call (`c26630e`), and the planner prompt and the validator are unchanged.
+**How the questions were made.** Code looked up random NCT numbers and built 240 count plans from the real records it found, with one to four filters each, and each plan returns at least one study. The plan is the label. Gemini 4 Neon turned each plan into a question in one of five styles (clinician, patient, analyst, terse, misspelled) and wrote 20 questions for each refusal reason. Claude, working as my coding agent, then read all 300 against their plans. No question had dropped or added a filter. 43 were changed: 18 sampled plans were swapped because a question could not express them clearly, 15 questions got the plan's disease name as described above, and 12 refusal questions were redone because they repeated a topic, could be read as answerable, or had another fault. Two of the 43 had two of these changes. I committed the questions, the plan and the scoring code before the first planner call (`c26630e`), and the planner prompt and the validator did not change before the run. Both changed slightly afterwards: the prompt now says that a list is sorted by size, and the validator rejects search operators.
 
 **How the answers were scored.** The expected plan and the planner's plan ran against the live registry one straight after the other, all within 24 seconds, and both counts are saved with their time. There were 300 planner calls with no repair call and 240 calls without the tool. The true counts run from 1 to 54,281, with a median of 66.5. `evals/generated/PLAN.md` has the frozen plan.
 
 ### Earlier results: 42 original and 60 held-out questions
 
-I wrote these questions and labels by hand, and they score the plan only. Exact plan match means that every field is equal, with text compared without case. Equivalent match also accepts names from a fixed synonym list (T2DM and type 2 diabetes, for example).
+I wrote these questions and labels by hand, and they score the plan only. Exact plan match means that every field is equal, with text compared without case. An earlier version also gave credit for names on a synonym list, such as T2DM and type 2 diabetes. I removed that score, because the registry returned different counts for 17 of the 18 pairs I checked. "Type 2 diabetes" gives 12,180 studies and "T2DM" gives 1,030.
 
-| Question set | Planner | Exact plan match | Equivalent |
-|---|---|---|---|
-| Original 42 | Keyword rules, no model | 16 of 42 (38%) | |
-| Original 42 | GPT-6.2 Sol, first prompt | 37 of 42 (88%) | |
-| Original 42 | GPT-6.2 Sol, revised prompt | 40 of 42 (95%) | |
-| Original 42 | GPT-6.1 Sol, revised prompt | 40 of 42 (95%, CI 84% to 99%) | 41 of 42 (98%) |
-| Held-out 60 | GPT-6.1 Sol, revised prompt | 55 of 60 (92%, CI 82% to 96%) | 58 of 60 (97%) |
+| Question set | Planner | Exact plan match |
+|---|---|---|
+| Original 42 | Keyword rules, no model | 16 of 42 (38%) |
+| Original 42 | GPT-6.2 Sol, first prompt | 37 of 42 (88%) |
+| Original 42 | GPT-6.2 Sol, revised prompt | 40 of 42 (95%) |
+| Original 42 | GPT-6.1 Sol, revised prompt | 40 of 42 (95%, CI 84% to 99%) |
+| Held-out 60 | GPT-6.1 Sol, revised prompt | 55 of 60 (92%, CI 82% to 96%) |
 
 I added three lines to the prompt after reading the first run's five misses, so the later scores on the original 42 are optimistic. That is why I wrote the 60 held-out questions and froze them before their run (`evals/HELDOUT_PLAN.md`). Held-out minus original is -3.6 points for GPT-6.1 Sol (Newcombe 95% CI -13.9 to +8.4). GPT-6.2 Sol was not available on the endpoint used for the later runs, so those use GPT-6.1 Sol.
 
@@ -153,7 +153,7 @@ trial-desk check-gold                   # 33 live registry calls; add --cases ev
 | `trial_desk/planner.py` | The prompt, the model planner and the keyword baseline |
 | `trial_desk/registry.py` | Plan to API request, retries, response parsing |
 | `trial_desk/service.py` | `ask`: plan, run, render, refuse or fail |
-| `trial_desk/evaluate.py` | Scoring against the labelled questions, exact and equivalent |
+| `trial_desk/evaluate.py` | Scoring against the labelled questions |
 | `trial_desk/assistant.py` | The two model steps of the page: message to filters, and records to a cited answer |
 | `trial_desk/web.py`, `trial_desk/static/` | The web server, its request limits and the page |
 | `trial_desk/cli.py` | The command line and the three model backends |

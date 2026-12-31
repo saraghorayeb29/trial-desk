@@ -12,7 +12,7 @@ PROMPT = """You translate one question about clinical trials into a JSON query p
 Reply with one JSON object and nothing else.
 
 Fields:
-- "operation": "count" (how many studies), "list" (name studies) or "refuse".
+- "operation": "count" (how many studies), "list" (name studies, sorted largest first by EnrollmentCount:desc) or "refuse".
 - "condition": disease or condition, as text. Omit when the question names none.
 - "intervention": drug, device or procedure, as text.
 - "sponsor": lead sponsor name, as the registry spells it.

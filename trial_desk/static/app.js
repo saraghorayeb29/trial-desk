@@ -64,12 +64,12 @@ function cite(id) {
   const n = number(id);
   return el("button", { class: "cite", "data-id": id, title: state.data?.studies[n - 1]?.title || id, onclick: () => open(id), onmouseenter: () => highlight(id), onmouseleave: () => highlight() }, n ? String(n) : id);
 }
-function written(a, id) {  // the model's text, always labelled; one trial is cited once, in the label
+function written(a, id, inPanel) {  // the model's text, always labelled; one trial is cited once, in the label
   if (!a.text) return [];
   const closed = id && !["RECRUITING", "NOT_YET_RECRUITING", "ENROLLING_BY_INVITATION"].includes(a.status);
   return [closed ? el("p", { class: "closed" }, `This trial is not taking new people. Its status is: ${(STATUS[a.status] || a.status).toLowerCase()}.`) : null,
     ...prose(id ? a.text.replace(/\s*\[NCT\d{8}\]/g, "") : a.text),
-    el("p", { class: "ai" }, "Written by AI from ", ...(id ? ["the record of trial ", cite(id)] : ["the trial records"]), ". It can be wrong, so check the official record.")].filter(Boolean);
+    el("p", { class: "ai" }, "Written by AI from ", ...(inPanel ? ["this trial's record"] : id ? ["the record of trial ", cite(id)] : ["the trial records"]), ". It can be wrong, so check the official record.")].filter(Boolean);
 }
 function prose(text) {
   const inline = line => line.split(/\[?(NCT\d{8})\]?/).map((part, i) => i % 2 ? cite(part) : part.replace(/^[\],;\s]+$/, " ").replace(/\[$/, ""));
@@ -186,12 +186,21 @@ async function open(id) {
     const at = state.data?.place, far = x => at && x.geoPoint ? Math.hypot(x.geoPoint.lat - at.lat, (x.geoPoint.lon - at.lon) * Math.cos(at.lat * Math.PI / 180)) : 1e9;
     const sites = [...s.sites].sort((a, b) => far(a) - far(b)), line = x => el("li", {}, [x.facility, x.city, x.country].filter(Boolean).join(", "));
     panel.replaceChildren(...[close, el("p", { class: "small" }, `${STATUS[s.status] || s.status} · ${ages(s)}`), el("h2", {}, s.title),
-      el("div", { class: "acts" }, el("button", { onclick: () => ask(`What would taking part in ${id} involve?`) }, "What would it involve?"), el("a", { href: s.url, target: "_blank", rel: "noopener" }, "Official record")),
+      el("div", { class: "acts" }, el("button", { onclick: e => involve(id, e.target) }, "What would it involve?"), el("a", { href: s.url, target: "_blank", rel: "noopener" }, "Official record")), el("div", { id: "involve", "aria-live": "polite" }),
       el("h3", {}, "Summary"), el("p", { class: "text" }, s.summary),
       s.interventions.length ? [el("h3", {}, "What is tested"), el("ul", {}, s.interventions.map(i => el("li", {}, i.name)))] : null,
       s.criteria ? [el("h3", {}, "Who can take part"), el("details", {}, el("summary", {}, "Read the full criteria"), el("p", { class: "text" }, s.criteria))] : null,
       sites.length ? [el("h3", {}, at ? `Sites, nearest to ${at.city} first` : "Sites"), el("ul", {}, sites.slice(0, 6).map(line)), sites.length > 6 ? el("details", {}, el("summary", {}, `All ${sites.length} sites`), el("ul", {}, sites.slice(6).map(line))) : null] : null].flat().filter(Boolean));
   } catch (e) { panel.replaceChildren(close, el("p", {}, e.message)); }
+}
+async function involve(id, button) {  // the answer stays with the trial, so the search results do not move
+  const box = $("#involve"); button.disabled = true;
+  box.replaceChildren(el("p", { class: "wait" }, "Reading the record"));
+  try {
+    const a = await post("api/answer", { question: `What would taking part in ${id} involve?`, view: state.view, nct_id: id });
+    if (!a.text) throw new Error("the model did not give a usable answer. Try again.");
+    box.replaceChildren(...written(a, id, true));
+  } catch (e) { box.replaceChildren(el("p", { class: "small" }, `No written answer: ${e.message}`)); button.disabled = false; }
 }
 function closePanel() { $("#panel").hidden = true; highlight(); }
 

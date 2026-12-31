@@ -47,8 +47,7 @@ WRITE = """Answer the user's message from the clinical trial records below. The 
 
 - Use only the records. If they do not answer the message, say so.
 - {shape}
-- Describe each trial in words, such as "One trial tests vitamin E in toddlers [NCT01234567]." Put its number in square brackets at the end
-  of the sentence. Never use a number as the subject of a sentence.
+- {naming}
 - When a record's status is not RECRUITING, write about it as a study people cannot join now, and do not write "you would".
 - Plain words for a reader with no medical training. Explain a medical term in a few words.
 - Do not say that a trial suits, fits or is right for the person. The study team decides who can join.
@@ -152,7 +151,11 @@ def write_answer(call, question: str, view: View | None, records: list[dict], on
         shape = ("The search is broad and the records are only examples. First say in 1 or 2 short sentences what the whole set covers, using "
                  "the breakdown and words such as \"most\" or \"some\", without numbers or a citation. Then give 2 or 3 records as "
                  "examples, in one sentence each. 80 words at most.")
-    reply = call(WRITE.format(shape=shape, breakdown=f"Breakdown of all matching trials: {json.dumps(breakdown)}\n" if breakdown else "", question=question.replace("</message>", ""),
+    naming = ("The user has this one trial open. Say what a participant does, step by step, and call it \"this trial\", never \"one trial\". "
+              "End each line with its number in square brackets, like [NCT01234567]." if one_study else
+              "Describe each trial in words, such as \"One trial tests vitamin E in toddlers [NCT01234567].\" Put its number in square "
+              "brackets at the end of the sentence. Never use a number as the subject of a sentence.")
+    reply = call(WRITE.format(shape=shape, naming=naming, breakdown=f"Breakdown of all matching trials: {json.dumps(breakdown)}\n" if breakdown else "", question=question.replace("</message>", ""),
                               current=json.dumps(view.to_dict()) if view else "none", records=json.dumps(records)))
     known = {r["nct_id"] for r in records}
     if set(NCT.findall(reply)) - known:

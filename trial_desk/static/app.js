@@ -34,6 +34,7 @@ function where(s) {
 /* Conversation */
 async function ask(text) {
   if (state.busy) return;
+  if (state.last === text + JSON.stringify(state.view)) { closePanel(); return [...document.querySelectorAll(".turn")].at(-1).scrollIntoView({ block: "start" }); }  // already answered or being written
   state.busy = true; document.querySelectorAll(".ask button").forEach(b => b.disabled = true);
   document.body.classList.remove("start"); map.resize(); closePanel();
   document.querySelectorAll(".turn").forEach(t => t.classList.add("old"));
@@ -52,7 +53,8 @@ async function ask(text) {
         body.replaceChildren(el("p", { class: "wait" }, "Reading the trials"));
         const view = state.view;
         const covered = data.outcome === "answered" ? state.cover : null;
-        Promise.resolve(covered).then(() => post("api/answer", { question: text, view, nct_id: data.nct_id })).then(a => a.text ? body.replaceChildren(...prose(a.text)) : body.replaceChildren(), e => body.replaceChildren(el("p", { class: "small" }, `No written answer: ${e.message}`)));
+        state.last = text + JSON.stringify(view);
+        Promise.resolve(covered).then(() => post("api/answer", { question: text, view, nct_id: data.nct_id })).then(a => body.replaceChildren(...written(a, data.nct_id)), e => { state.last = null; body.replaceChildren(el("p", { class: "small" }, `No written answer: ${e.message}`)); });
       } else body.replaceChildren(el("p", {}, "No trial matches all of that."));
     }
   } catch (e) { body.replaceChildren(el("p", {}, e.message)); }
@@ -61,6 +63,13 @@ async function ask(text) {
 function cite(id) {
   const n = number(id);
   return el("button", { class: "cite", "data-id": id, title: state.data?.studies[n - 1]?.title || id, onclick: () => open(id), onmouseenter: () => highlight(id), onmouseleave: () => highlight() }, n ? String(n) : id);
+}
+function written(a, id) {  // the model's text, always labelled; one trial is cited once, in the label
+  if (!a.text) return [];
+  const closed = id && !["RECRUITING", "NOT_YET_RECRUITING", "ENROLLING_BY_INVITATION"].includes(a.status);
+  return [closed ? el("p", { class: "closed" }, `This trial is not taking new people. Its status is: ${(STATUS[a.status] || a.status).toLowerCase()}.`) : null,
+    ...prose(id ? a.text.replace(/\s*\[NCT\d{8}\]/g, "") : a.text),
+    el("p", { class: "ai" }, "Written by AI from ", ...(id ? ["the record of trial ", cite(id)] : ["the trial records"]), ". It can be wrong, so check the official record.")].filter(Boolean);
 }
 function prose(text) {
   const inline = line => line.split(/\[?(NCT\d{8})\]?/).map((part, i) => i % 2 ? cite(part) : part.replace(/^[\],;\s]+$/, " ").replace(/\[$/, ""));
@@ -84,7 +93,7 @@ async function narrow(label, patch) {  // a choice under a broad search: no mode
     const turn = el("article", { class: "turn" }, el("h2", {}, label), body);
     $("#thread").append(turn); turn.scrollIntoView({ block: "start" }); state.history.push(label);
     if (!state.data.studies.length) body.replaceChildren(el("p", {}, "No trial matches all of that."));
-    else Promise.resolve(state.cover).then(() => post("api/answer", { question: label, view })).then(a => body.replaceChildren(...(a.text ? prose(a.text) : [])), e => body.replaceChildren(el("p", { class: "small" }, `No written answer: ${e.message}`)));
+    else Promise.resolve(state.cover).then(() => post("api/answer", { question: label, view })).then(a => body.replaceChildren(...written(a)), e => body.replaceChildren(el("p", { class: "small" }, `No written answer: ${e.message}`)));
   }
   state.busy = false; document.querySelectorAll(".ask button").forEach(b => b.disabled = false);
 }

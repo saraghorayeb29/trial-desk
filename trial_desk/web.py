@@ -188,7 +188,7 @@ class Desk:
             record = self.detail(nct_id)
             record = record | {"description": record["description"][:4000], "criteria": record["criteria"][:5000],
                                "sites": [f"{x['facility']}, {x['city']}, {x['country']}" for x in record["sites"][:15]]}
-            return {"text": write_answer(self.call, question, view, [record], one_study=True)}
+            return {"text": write_answer(self.call, question, view, [record], one_study=True), "status": record["status"]}
         found = self.find(view) if view else {"total": 0, "studies": []}
         if found["total"] > BROAD:
             cover = self.cover(view)

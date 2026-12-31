@@ -47,7 +47,9 @@ WRITE = """Answer the user's message from the clinical trial records below. The 
 
 - Use only the records. If they do not answer the message, say so.
 - {shape}
-- After each fact, name its trial in square brackets, like [NCT01234567].
+- Describe each trial in words, such as "One trial tests vitamin E in toddlers [NCT01234567]." Put its number in square brackets at the end
+  of the sentence. Never use a number as the subject of a sentence.
+- When a record's status is not RECRUITING, write about it as a study people cannot join now, and do not write "you would".
 - Plain words for a reader with no medical training. Explain a medical term in a few words.
 - Do not say that a trial suits, fits or is right for the person. The study team decides who can join.
 - Every record already matches the search filters. Do not question that, and do not state how many trials match.

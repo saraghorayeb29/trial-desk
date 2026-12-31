@@ -10,7 +10,9 @@ You can ask for "cystic fibrosis trials near Lyon for a 12-year-old", then follo
 
 ## How it works
 
-A language model turns the question into search filters, and code checks them and runs the search. The model then writes a short answer from the records that came back. The counts and distances come from code, and an answer that cites a trial outside those records is not shown.
+The question goes to an agent with tools to search the registry and read a full trial record. It looks at what each search returns, and it can search again with other words or filters before it answers. The page shows each step as it happens.
+
+Code checks every tool call and runs the search, so the list, the totals and the distances come from the registry data and not from the model. The agent has to look at trials before it answers, and an answer that cites a trial it did not see is not shown.
 
 The model can still misread a question, so the filters stay on screen and you can edit them. The page does not give medical advice.
 

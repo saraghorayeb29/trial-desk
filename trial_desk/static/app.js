@@ -3,7 +3,7 @@ const PHASES = { EARLY_PHASE1: "Early phase 1", PHASE1: "Phase 1", PHASE2: "Phas
 const STATUS = { RECRUITING: "Recruiting", NOT_YET_RECRUITING: "Not yet recruiting", ACTIVE_NOT_RECRUITING: "Running, closed to new people", COMPLETED: "Completed", ENROLLING_BY_INVITATION: "By invitation", TERMINATED: "Stopped early", WITHDRAWN: "Withdrawn", SUSPENDED: "Paused" };
 const KINDS = { DRUG: "Drug", BIOLOGICAL: "Biological", DEVICE: "Device", PROCEDURE: "Procedure", BEHAVIORAL: "Behavioural", GENETIC: "Genetic", DIETARY_SUPPLEMENT: "Supplement", RADIATION: "Radiation", DIAGNOSTIC_TEST: "Diagnostic test" };
 const EXAMPLES = ["Cystic fibrosis trials near Lyon for a 12-year-old", "Phase 3 breast cancer trials in Spain", "Type 1 diabetes device trials near Boston", "Recruiting migraine trials near London"];
-const state = { view: null, data: null, history: [], busy: false, shown: 20, pins: [], turn: 0 };
+const state = { view: null, data: null, history: [], busy: false, shown: 20, pins: [] };
 
 function el(tag, attrs = {}, ...kids) {
   const node = document.createElement(tag);
@@ -32,33 +32,44 @@ function where(s) {
 }
 
 /* Conversation */
+async function stream(path, body, each) {  // the server sends one event for each step
+  let reply;
+  try { reply = await fetch(path, { method: "POST", body: JSON.stringify(body) }); } catch { throw new Error("The page could not reach its server. Try again."); }
+  if (!reply.ok) throw new Error((await reply.json()).message);
+  const reader = reply.body.getReader(), decoder = new TextDecoder(); let rest = "", last;
+  for (;;) {
+    const { done, value } = await reader.read(); if (done) break;
+    const parts = (rest + decoder.decode(value, { stream: true })).split("\n\n"); rest = parts.pop();
+    for (const part of parts) { last = JSON.parse(part.slice(6)); if (last.error) throw new Error(last.error); each(last); }
+  }
+  if (!last?.outcome) throw new Error("The answer stopped early. Try again.");
+  return last;
+}
 async function ask(text) {
   if (state.busy) return;
-  if (state.last === text + JSON.stringify(state.view)) { closePanel(); return [...document.querySelectorAll(".turn")].at(-1).scrollIntoView({ block: "start" }); }  // already answered or being written
+  if (state.last === text + JSON.stringify(state.view)) { closePanel(); return [...document.querySelectorAll(".turn")].at(-1).scrollIntoView({ block: "start" }); }  // already answered
   state.busy = true; document.querySelectorAll(".ask button").forEach(b => b.disabled = true);
   document.body.classList.remove("start"); map.resize(); closePanel();
   document.querySelectorAll(".turn").forEach(t => t.classList.add("old"));
-  const body = el("div", {}, el("p", { class: "wait" }, "Reading your question"));
+  const steps = el("ul", { class: "steps" }), wait = el("p", { class: "wait" }, "Reading your question"), body = el("div", {}, steps, wait);
   const turn = el("article", { class: "turn" }, el("h2", {}, text), body);
   $("#thread").append(turn); turn.scrollIntoView({ block: "start" });
-  const id = ++state.turn;
+  const finish = (...nodes) => body.replaceChildren(...(steps.children.length ? [steps] : []), ...nodes);
   try {
-    const data = await post("api/ask", { question: text, history: state.history, view: state.view });
-    state.history.push(text);
-    if (data.outcome === "refused") body.replaceChildren(el("p", {}, data.message));
+    const data = await stream("api/ask", { question: text, history: state.history.slice(-4), view: state.view }, e => {
+      if (e.doing) wait.textContent = e.doing;
+      if (e.done) { steps.append(el("li", {}, e.total == null ? e.done : `${e.done}: ${e.total.toLocaleString("en-GB")} ${e.total === 1 ? "trial" : "trials"}`)); wait.textContent = "Checking the results"; }
+    });
+    state.history.push({ question: text, answer: (data.text || data.message || "").slice(0, 900) });
+    if (data.outcome === "refused") finish(el("p", {}, data.message));
     else {
-      if (data.outcome === "answered") show(data);
-      if (data.outcome === "study") highlight(data.nct_id);
-      if (data.outcome === "study" || data.studies.length) {
-        body.replaceChildren(el("p", { class: "wait" }, "Reading the trials"));
-        const view = state.view;
-        const covered = data.outcome === "answered" ? state.cover : null;
-        state.last = text + JSON.stringify(view);
-        Promise.resolve(covered).then(() => post("api/answer", { question: text, view, nct_id: data.nct_id })).then(a => body.replaceChildren(...written(a, data.nct_id)), e => { state.last = null; body.replaceChildren(el("p", { class: "small" }, `No written answer: ${e.message}`)); });
-      } else body.replaceChildren(el("p", {}, "No trial matches all of that."));
+      if (data.studies) show(data);
+      if (data.nct_id) highlight(data.nct_id);
+      state.last = text + JSON.stringify(state.view);
+      finish(...(data.text ? written(data, data.nct_id) : [el("p", { class: data.studies?.length ? "small" : "" }, data.studies && !data.studies.length ? "No trial matches all of that." : "No written answer this time. The trials are in the list.")]));
     }
-  } catch (e) { body.replaceChildren(el("p", {}, e.message)); }
-  if (id === state.turn) { state.busy = false; document.querySelectorAll(".ask button").forEach(b => b.disabled = false); }
+  } catch (e) { finish(el("p", {}, e.message)); }
+  state.busy = false; document.querySelectorAll(".ask button").forEach(b => b.disabled = false);
 }
 function cite(id) {
   const n = number(id);
@@ -91,9 +102,9 @@ async function narrow(label, patch) {  // a choice under a broad search: no mode
     document.querySelectorAll(".turn").forEach(t => t.classList.add("old"));
     const body = el("div", {}, el("p", { class: "wait" }, "Reading the trials")), view = state.view;
     const turn = el("article", { class: "turn" }, el("h2", {}, label), body);
-    $("#thread").append(turn); turn.scrollIntoView({ block: "start" }); state.history.push(label);
+    $("#thread").append(turn); turn.scrollIntoView({ block: "start" }); const said = { question: label, answer: "" }; state.history.push(said);
     if (!state.data.studies.length) body.replaceChildren(el("p", {}, "No trial matches all of that."));
-    else Promise.resolve(state.cover).then(() => post("api/answer", { question: label, view })).then(a => body.replaceChildren(...written(a)), e => body.replaceChildren(el("p", { class: "small" }, `No written answer: ${e.message}`)));
+    else Promise.resolve(state.cover).then(() => post("api/answer", { question: label, view })).then(a => { said.answer = (a.text || "").slice(0, 900); body.replaceChildren(...written(a)); }, e => body.replaceChildren(el("p", { class: "small" }, `No written answer: ${e.message}`)));
   }
   state.busy = false; document.querySelectorAll(".ask button").forEach(b => b.disabled = false);
 }
@@ -121,7 +132,7 @@ function filters() {
     const select = el("select", { "aria-label": label, onchange: () => change({ [key]: select.value ? wrap(select.value) : null }) }, key === "within_km" ? null : el("option", { value: "" }, label), known ? null : el("option", { value: now }, now.split(",").map(x => options[x] || x).join(", ")), Object.entries(options).map(([k, t]) => el("option", { value: k }, t)));
     select.value = now; box.append(el("div", { class: `f nox${now ? " set" : ""}` }, select));
   };
-  text("Condition", "condition"); text("Treatment", "intervention"); text("Sponsor", "sponsor"); text("Country", "country");
+  text("Condition", "condition"); text("Treatment", "intervention"); text("Mentions", "words"); text("Sponsor", "sponsor"); text("Country", "country");
   text("Near", "city", ["city", "city_country"]);
   if (v.city) pick("Distance", "within_km", Object.fromEntries([...new Set([50, 100, 200, 300, 500, 1000, v.within_km])].sort((a, b) => a - b).map(k => [k, `within ${k} km`])), Number);
   text("Age", "age", ["age"], x => x === "" ? null : Number(x));
@@ -167,7 +178,7 @@ function list() {
     box.replaceChildren(el("p", { class: "count" }, instead.length ? "Change one thing to find some:" : "Nothing matches these filters."), el("div", { class: "options" }, instead.map(i => el("button", { class: "pill", onclick: () => change({ ...Object.fromEntries(Object.keys(state.view).map(k => [k, null])), ...i.view }) }, `${i.label} (${i.total.toLocaleString("en-GB")})`))));
     return;
   }
-  const order = place ? "nearest open site first" : state.view.condition || state.view.intervention ? "best match first" : "largest first";
+  const order = place ? "nearest open site first" : state.view.condition || state.view.intervention || state.view.words ? "best match first" : "largest first";
   box.replaceChildren(el("p", { class: "count" }, `${total.toLocaleString("en-GB")} ${total === 1 ? "trial" : "trials"}, ${order}${total > studies.length ? `. The first ${studies.length} are here` : ""}`),
     ...studies.slice(0, state.shown).map((s, i) => el("button", { class: "card", "data-id": s.nct_id, onclick: () => open(s.nct_id), onmouseenter: () => highlight(s.nct_id), onmouseleave: () => highlight() },
       el("span", { class: "cite" }, String(i + 1)), el("h3", {}, s.title), el("div", { class: "near" }, where(s)),

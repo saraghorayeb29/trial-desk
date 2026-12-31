@@ -17,7 +17,7 @@ FIELDS = "NCTId,BriefTitle,OverallStatus,Phase,StartDate,LeadSponsorName,Enrollm
 PAGE_SIZE = 1000  # the registry's largest page
 DETAIL_FIELDS = ("NCTId,BriefTitle,BriefSummary,DetailedDescription,OverallStatus,Condition,InterventionName,InterventionType,EligibilityCriteria,Sex,"
                  "MinimumAge,MaximumAge,PrimaryOutcomeMeasure,LocationFacility,LocationCity,LocationCountry,LocationStatus,LocationGeoPoint")
-SITE_FIELDS = FIELDS + (",BriefSummary,MinimumAge,MaximumAge,InterventionType,InterventionName,LocationFacility,LocationCity,"
+SITE_FIELDS = FIELDS + (",BriefSummary,PrimaryOutcomeMeasure,MinimumAge,MaximumAge,InterventionType,InterventionName,LocationFacility,LocationCity,"
                         "LocationCountry,LocationStatus,LocationGeoPoint")
 RETRY_STATUS = {429, 500, 502, 503, 504}
 
@@ -185,8 +185,12 @@ def locate(city: str, country: str | None, fetch=_fetch, retries: int = 2, timeo
     return found.most_common(1)[0][0] if found else None
 
 
-def _view_params(plan: Plan, point, within_km: int, age: int | None, treatment_type: str | None) -> dict[str, str]:
-    params = build_params(plan) | {"sort": "@relevance" if plan.condition or plan.intervention else "EnrollmentCount:desc"}
+def _view_params(plan: Plan, point, within_km: int, age: int | None, treatment_type: str | None, words: str | None) -> dict[str, str]:
+    if words and (not SAFE_TEXT.fullmatch(words) or ESSIE_OPERATORS.search(words)):
+        raise PlanError("words contains disallowed query syntax")
+    params = build_params(plan) | {"sort": "@relevance" if plan.condition or plan.intervention or words else "EnrollmentCount:desc"}
+    if words:  # anywhere in the record, not only in the condition
+        params["query.term"] = words
     clauses = [params["filter.advanced"]] if "filter.advanced" in params else []
     if age is not None:  # a study that states no limit accepts every age
         clauses += [f"(AREA[MinimumAge]RANGE[MIN, {age} years] OR AREA[MinimumAge]MISSING)",
@@ -200,17 +204,17 @@ def _view_params(plan: Plan, point, within_km: int, age: int | None, treatment_t
     return params
 
 
-def matches(plan: Plan, point=None, within_km: int = 200, age: int | None = None, treatment_type: str | None = None,
+def matches(plan: Plan, point=None, within_km: int = 200, age: int | None = None, treatment_type: str | None = None, words: str | None = None,
             fetch=_fetch, retries: int = 2, timeout: float = 20.0, sleep=time.sleep) -> int:
     """Only the number of matching studies, which is much faster than reading them."""
-    params = _view_params(plan, point, within_km, age, treatment_type) | {"fields": "NCTId", "pageSize": "1"}
+    params = _view_params(plan, point, within_km, age, treatment_type, words) | {"fields": "NCTId", "pageSize": "1"}
     return _request(API + "?" + urllib.parse.urlencode(params), fetch, retries, timeout, sleep).get("totalCount", 0)
 
 
-def survey(plan: Plan, point=None, within_km: int = 200, age: int | None = None, treatment_type: str | None = None,
+def survey(plan: Plan, point=None, within_km: int = 200, age: int | None = None, treatment_type: str | None = None, words: str | None = None,
            fetch=_fetch, retries: int = 2, timeout: float = 40.0, sleep=time.sleep) -> dict:
     """What the matching studies cover: how many have each condition, kind of treatment and phase. Reads up to 5,000 studies."""
-    params = _view_params(plan, point, within_km, age, treatment_type) | {
+    params = _view_params(plan, point, within_km, age, treatment_type, words) | {
         "fields": "NCTId,ConditionMeshTerm,InterventionType,Phase", "pageSize": str(PAGE_SIZE)}
     conditions, kinds, phases, read, total = Counter(), Counter(), Counter(), 0, 0
     for _ in range(5):
@@ -228,10 +232,10 @@ def survey(plan: Plan, point=None, within_km: int = 200, age: int | None = None,
     return {"total": total, "read": read, "conditions": conditions.most_common(8), "kinds": kinds.most_common(6), "phases": sorted(phases.items())}
 
 
-def explore(plan: Plan, point=None, within_km: int = 200, age: int | None = None, treatment_type: str | None = None,
+def explore(plan: Plan, point=None, within_km: int = 200, age: int | None = None, treatment_type: str | None = None, words: str | None = None,
             fetch=_fetch, retries: int = 2, timeout: float = 40.0, sleep=time.sleep) -> dict:
     """Matching studies with their sites. With a point, the studies with the nearest open site come first."""
-    params = _view_params(plan, point, within_km, age, treatment_type) | {"fields": SITE_FIELDS, "pageSize": str(PAGE_SIZE if point else 200)}
+    params = _view_params(plan, point, within_km, age, treatment_type, words) | {"fields": SITE_FIELDS, "pageSize": str(PAGE_SIZE if point else 200)}
     url = API + "?" + urllib.parse.urlencode(params)
     payload = _request(url, fetch, retries, timeout, sleep)
     if "totalCount" not in payload:
@@ -259,5 +263,6 @@ def _with_sites(raw: dict, point, within_km: int) -> dict:
     return {"nct_id": base.nct_id, "title": base.title, "status": base.status, "phases": list(base.phases), "sponsor": base.sponsor,
             "enrollment": base.enrollment, "start_date": base.start_date, "min_age": who.get("minimumAge"), "max_age": who.get("maximumAge"),
             "summary": section.get("descriptionModule", {}).get("briefSummary", "")[:600],
+            "measures": [o.get("measure", "") for o in section.get("outcomesModule", {}).get("primaryOutcomes", ())][:3],
             "treatments": [t.get("name", "") for t in treatments][:5], "treatment_types": sorted({t.get("type", "") for t in treatments} - {""}),
             "sites": sites, "near": near}

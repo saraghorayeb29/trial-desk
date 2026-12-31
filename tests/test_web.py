@@ -14,7 +14,25 @@ from trial_desk.registry import RegistryError, explore, locate, study_detail, su
 from trial_desk.web import Desk, Limits, Unavailable, cached, make_handler, openrouter
 
 ASTHMA = {"condition": "asthma", "status": ["RECRUITING"]}
-SEARCH = json.dumps({"action": "search", **ASTHMA})
+
+
+def use(name, **arguments):
+    return {"content": None, "tool_calls": [{"id": "1", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}]}
+
+
+def script(*replies):
+    """A model that gives these replies in order, and keeps the messages it was sent."""
+    left, sent = list(replies), []
+
+    def call(messages, tools=None, last=False):
+        sent.append(json.loads(json.dumps(messages)))
+        return left.pop(0) if left else {"content": "One trial tests a drug [NCT00000001]."}
+    call.sent = sent
+    return call
+
+
+def events(body):
+    return [json.loads(part[6:]) for part in body.split("\n\n") if part]
 
 
 def study(nct_id="NCT00000001"):
@@ -27,6 +45,10 @@ def found(*args):
     return {"total": 41, "studies": [study()], "source": "https://clinicaltrials.gov/api/v2/studies?x=1"}
 
 
+def nothing(*args):
+    return {"total": 41, "read": 41, "conditions": [], "kinds": [], "phases": []}
+
+
 def never(*args):
     raise AssertionError("this must not be called")
 
@@ -35,9 +57,9 @@ def never(*args):
 def serve():
     servers = []
 
-    def start(call=lambda prompt: SEARCH, limits=None, explore=found, locate=lambda city, country: (45.7, 4.8, "France"),
-              detail=lambda nct_id: {"nct_id": nct_id, "description": "", "criteria": "", "sites": []}):
-        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Desk(call, explore, locate, detail), limits or Limits()))
+    def start(call=None, limits=None, explore=found, locate=lambda city, country: (45.7, 4.8, "France"),
+              detail=lambda nct_id: {"nct_id": nct_id, "status": "COMPLETED", "description": "", "criteria": "", "sites": []}):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Desk(call or script(use("search_trials", **ASTHMA)), explore, locate, detail, survey=nothing, matches=never), limits or Limits()))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
 
@@ -69,30 +91,8 @@ def test_study_detail_takes_only_a_registry_id(serve):
     assert send("/api/study/NCT1")[0] == send("/api/study/NCT00000001/x")[0] == 404
 
 
-def test_question_returns_filters_and_studies(serve):
-    status, body = serve()("/api/ask", {"question": "asthma trials"})
-    data = json.loads(body)
-    assert status == 200 and data["total"] == 41 and data["view"] == ASTHMA
-    assert data["studies"][0]["sites"] == [[2.0, 1.0, "Lyon", "France"]]
 
 
-def test_follow_up_sends_the_current_filters_and_list_to_the_model(serve):
-    prompts = []
-    send = serve(call=lambda prompt: prompts.append(prompt) or json.dumps({"action": "study", "nct_id": "NCT00000001"}))
-    data = json.loads(send("/api/ask", {"question": "What about the first one?", "history": ["asthma trials"], "view": ASTHMA})[1])
-    assert data == {"outcome": "study", "nct_id": "NCT00000001"}
-    assert '"condition": "asthma"' in prompts[0] and "NCT00000001" in prompts[0] and "asthma trials" in prompts[0]
-
-
-def test_a_study_the_user_never_saw_is_not_opened(serve):
-    send = serve(call=lambda prompt: json.dumps({"action": "study", "nct_id": "NCT09999999"}))
-    assert json.loads(send("/api/ask", {"question": "the first one", "view": ASTHMA})[1])["outcome"] == "refused"
-
-
-def test_refusal_makes_no_registry_call(serve):
-    send = serve(call=lambda prompt: '{"action": "refuse", "refusal": "medical_advice"}', explore=never)
-    status, body = send("/api/ask", {"question": "Which trial should I join?"})
-    assert status == 200 and json.loads(body)["outcome"] == "refused"
 
 
 def test_changed_filters_are_validated_and_need_no_model(serve):
@@ -107,15 +107,9 @@ def test_bad_requests_are_rejected(serve, body):
     assert serve()("/api/ask", body)[0] == 400
 
 
-def test_registry_failure_shows_no_result(serve):
-    def broken(*args):
-        raise RegistryError("HTTP 500")
-    status, body = serve(explore=broken)("/api/ask", {"question": "asthma trials"})
-    assert status == 502 and "total" not in json.loads(body)
-
 
 def test_an_empty_search_offers_changes_that_find_something(serve):
-    def explore(plan, point, within_km, age, treatment_type):
+    def explore(plan, point, within_km, age, treatment_type, words):
         return found() if age is None else {"total": 0, "studies": [], "source": ""}
     data = json.loads(serve(explore=explore)("/api/search", {"view": {**ASTHMA, "city": "Lyon", "age": 12}})[1])
     assert [(x["label"], x["total"]) for x in data["instead"]] == [("Any age", 41)]
@@ -128,7 +122,7 @@ def test_each_visitor_has_a_limit(serve):
 
 
 def test_an_answer_may_cite_only_the_records_it_was_given():
-    write = lambda reply: write_answer(lambda prompt: reply, "q", None, [study()])
+    write = lambda reply: write_answer(lambda messages: {"content": reply}, "q", None, [study()])
     assert write("It tests a drug [NCT00000001].") == "It tests a drug [NCT00000001]."
     assert write("It tests a drug [NCT00000002].") is None and write("It tests a drug.") is None
 
@@ -156,7 +150,7 @@ def test_the_nearest_open_site_comes_first():
         urls.append(urllib.parse.unquote_plus(url))
         return {"totalCount": 2, "studies": [record("NCT00000001", ("Lyon", "COMPLETED", 45.7), ("Paris", "RECRUITING", 48.8)),
                                              record("NCT00000002", ("Grenoble", "RECRUITING", 45.1))]}
-    result = explore(Plan("count", condition="asthma"), (45.7, 4.8), 500, 12, "DRUG", fetch)
+    result = explore(Plan("count", condition="asthma"), (45.7, 4.8), 500, 12, "DRUG", fetch=fetch)
     assert [(s["nct_id"], s["near"]["city"]) for s in result["studies"]] == [("NCT00000002", "Grenoble"), ("NCT00000001", "Paris")]
     assert "distance(45.7,4.8,500km)" in urls[0] and "AREA[MinimumAge]MISSING" in urls[0] and "AREA[InterventionType]DRUG" in urls[0]
 
@@ -182,7 +176,7 @@ def test_a_broad_search_offers_only_conditions_inside_it():
     counts = {"total": 500, "read": 500, "kinds": [("DRUG", 9)], "phases": [],
               "conditions": [("Crohn Disease", 200), ("Colitis, Ulcerative", 190), ("Psoriasis", 60)]}
     prompts = []
-    desk = Desk(lambda p: prompts.append(p) or "Most test drugs. One is [NCT00000001].", explore, never, never, lambda *a: counts, count)
+    desk = Desk(lambda m: prompts.append(m[0]["content"]) or {"content": "Most test drugs. One is [NCT00000001]."}, explore, never, never, lambda *a: counts, count)
     cover = desk.cover(parse_view({"condition": "ibd"}))
     assert cover["ask"] == "condition" and [o["label"] for o in cover["options"]] == ["Crohn Disease", "Ulcerative Colitis"]
     assert desk.answer("ibd trials", {"condition": "ibd"}, None)["text"] and "Breakdown of all matching trials" in prompts[0]
@@ -205,15 +199,15 @@ def test_model_falls_back_and_stops_at_the_daily_limit(monkeypatch):
             raise urllib.error.HTTPError(request.full_url, 429, "busy", {}, None)
         return io.BytesIO(b'{"choices": [{"message": {"content": "{}"}}]}')
     call = openrouter(Limits(per_day=3), urlopen)
-    assert call("prompt") == "{}" and asked == ["first:free", "second:free"]
+    assert call([])["content"] == "{}" and asked == ["first:free", "second:free"]
     with pytest.raises(Unavailable, match="limit for today"):
-        call("prompt")
+        call([])
 
 
 def test_model_needs_a_key(monkeypatch):
     monkeypatch.delenv("TRIAL_DESK_OPENROUTER_KEY", raising=False)
     with pytest.raises(Unavailable, match="No model"):
-        openrouter(Limits())("prompt")
+        openrouter(Limits())([])
 
 
 def test_study_detail_survives_an_almost_empty_record():
@@ -235,8 +229,69 @@ def test_country_forms_become_the_registry_name():
         assert parse_view({"condition": "asthma", "country": given}).plan.country == name
 
 
-def test_small_format_slips_from_the_model_are_accepted():
-    from trial_desk.assistant import _parse_reply
-    reply = '{"action": "search", "filters": {"condition": "asthma", "treatment_type": ["DEVICE"]}}'
-    action, view = _parse_reply(reply)
-    assert (action, view.plan.condition, view.treatment_type) == ("search", "asthma", "DEVICE")
+
+def test_a_word_is_searched_in_the_whole_record_and_validated():
+    from trial_desk.assistant import parse_view
+    from trial_desk.registry import _view_params
+    view = parse_view({"condition": "iron deficiency", "words": "ferritin"})
+    assert view.to_dict() == {"condition": "iron deficiency", "words": "ferritin"}
+    params = _view_params(view.plan, None, 200, None, None, view.words)
+    assert (params["query.cond"], params["query.term"]) == ("iron deficiency", "ferritin")
+    for bad in ("x] OR AREA[y", "iron OR gout"):
+        with pytest.raises(PlanError):
+            parse_view({"condition": "asthma", "words": bad})
+
+
+def test_the_agent_searches_again_when_the_first_search_finds_nothing(serve):
+    explore = lambda plan, *rest: found() if rest[-1] == "ferritin" else {"total": 0, "studies": [], "source": ""}
+    model = script(use("search_trials", condition="iron deficiency ferritine"), use("search_trials", condition="iron deficiency", words="ferritin"))
+    history = [{"question": "iron deficiency trials", "answer": "Most test iron."}]
+    status, body = serve(call=model, explore=explore)("/api/ask", {"question": "what about ferritine", "history": history, "view": {"condition": "iron deficiency"}})
+    steps = events(body)
+    assert status == 200 and [e["total"] for e in steps if "done" in e] == [0, 41]
+    assert steps[-1]["view"] == {"condition": "iron deficiency", "words": "ferritin"} and "[NCT00000001]" in steps[-1]["text"]
+    assert steps[-1]["studies"][0]["sites"] == [[2.0, 1.0, "Lyon", "France"]]
+    assert '"condition": "iron deficiency"' in model.sent[0][0]["content"] and model.sent[0][1]["content"] == "iron deficiency trials"
+    assert json.loads(model.sent[1][-1]["content"])["total"] == 0
+
+
+def test_the_agent_must_look_before_it_answers_and_cite_what_it_saw(serve):
+    model = script({"content": "Trust me [NCT00000009]."}, use("search_trials", **ASTHMA), {"content": "One tests a drug [NCT00000009]."})
+    final = events(serve(call=model)("/api/ask", {"question": "asthma trials"})[1])[-1]
+    assert "not looked at any trial" in model.sent[1][-1]["content"] and "NCT00000009" in model.sent[3][-1]["content"]
+    assert final["text"] == "One trial tests a drug [NCT00000001]."
+
+
+def test_a_bad_tool_call_is_returned_to_the_agent(serve):
+    model = script(use("search_trials", condition="asthma OR gout"), use("search_trials", **ASTHMA))
+    final = events(serve(call=model)("/api/ask", {"question": "asthma trials"})[1])[-1]
+    assert "Correct the call" in model.sent[1][-1]["content"] and final["total"] == 41
+
+
+def test_reading_one_trial_keeps_the_list_and_gives_its_status(serve):
+    final = events(serve(call=script(use("read_trial", nct_id="NCT00000001")))("/api/ask", {"question": "the first one?", "view": ASTHMA})[1])[-1]
+    assert (final["nct_id"], final["status"]) == ("NCT00000001", "COMPLETED") and "studies" not in final
+
+
+def test_the_agent_can_decline_and_makes_no_registry_call(serve):
+    final = events(serve(call=script(use("decline", reason="medical_advice")), explore=never)("/api/ask", {"question": "Which should I join?"})[1])[-1]
+    assert final["outcome"] == "refused" and "cannot advise" in final["message"]
+
+
+def test_the_loop_ends(serve):
+    model = script(*[use("search_trials", **ASTHMA)] * 20)
+    final = events(serve(call=model)("/api/ask", {"question": "asthma trials"})[1])[-1]
+    assert len(model.sent) == 7 and final["total"] == 41 and final["text"] is None
+
+
+def test_registry_failure_shows_no_result(serve):
+    def broken(*args):
+        raise RegistryError("HTTP 500")
+    body = serve(call=script(*[use("search_trials", **ASTHMA)] * 20), explore=broken)("/api/ask", {"question": "asthma trials"})[1]
+    assert "did not answer" in events(body)[-1]["error"] and "total" not in body
+
+
+def test_a_long_answer_is_sent_back_once_and_bold_is_removed(serve):
+    model = script(use("search_trials", **ASTHMA), {"content": "word " * 130 + "[NCT00000001]"}, {"content": "**One** tests a drug [NCT00000001]."})
+    final = events(serve(call=model)("/api/ask", {"question": "asthma trials"})[1])[-1]
+    assert "too long" in model.sent[2][-1]["content"] and final["text"] == "One tests a drug [NCT00000001]."

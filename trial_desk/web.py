@@ -15,10 +15,10 @@ import time
 import urllib.error
 import urllib.request
 
-from .assistant import NCT, SHOWN, View, for_answer, parse_view, read_message, write_answer
+from .agent import BROAD, run
+from .assistant import NCT, SHOWN, View, for_answer, for_reading, parse_view, write_answer
 from .plan import PlanError
 from .registry import RegistryError, explore, locate, matches, study_detail, survey
-from .service import REFUSAL_TEXT
 
 STATIC = Path(__file__).with_name("static")
 FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"),
@@ -30,8 +30,8 @@ POLICY = (f"default-src 'self'; connect-src 'self' {TILES}; img-src 'self' data:
           "style-src 'self' 'unsafe-inline'")
 STUDY_PATH = re.compile(r"/api/study/(NCT\d{8})")
 MODELS = "nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-super-vl:free"
-MAX_QUESTION, MAX_BODY, CACHE_SECONDS, MAX_LISTED = 300, 8000, 600, 200
-BROAD = 30  # above this many matches, the page shows what they cover and asks one question
+MAX_QUESTION, MAX_BODY, CACHE_SECONDS, MAX_LISTED = 300, 12000, 600, 200
+
 
 
 class Unavailable(RuntimeError):
@@ -67,23 +67,24 @@ class Limits:
 
 
 def openrouter(limits: Limits, urlopen=urllib.request.urlopen):
-    """A text-in, text-out call that tries each free model in turn."""
-    def call(prompt: str) -> str:
+    """One model turn, as messages in and one message out. It tries each free model in turn."""
+    def call(messages: list[dict], tools: list[dict] | None = None, last: bool = False) -> dict:
         key = os.environ.get("TRIAL_DESK_OPENROUTER_KEY")
         if not key:
             raise Unavailable("No model is connected to this page yet.")
         for model in os.environ.get("TRIAL_DESK_MODELS", MODELS).split(","):
             limits.model_call()
-            body = {"model": model.strip(), "messages": [{"role": "user", "content": prompt}]}
+            body = {"model": model.strip(), "messages": messages} | ({"tools": tools, "tool_choice": "none" if last else "auto"} if tools else {})
             request = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", data=json.dumps(body).encode(),
                                              headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
             try:
                 with urlopen(request, timeout=45) as response:
-                    text = json.load(response)["choices"][0]["message"]["content"]
-            except (OSError, ValueError, KeyError, IndexError, TypeError):
+                    message = json.load(response)["choices"][0]["message"]
+                    usable = message.get("content") or message.get("tool_calls")
+            except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
                 continue
-            if text:
-                return text
+            if usable:
+                return message
         raise Unavailable("The free model is busy. Try again in a minute.")
     return call
 
@@ -95,7 +96,7 @@ def cached(function, size: int):
 
 
 class Desk:
-    """The three things the page asks for: read a message, run filters, and write an answer from the records found."""
+    """What the page asks for: run the agent on a message, run filters, and write an answer about records."""
 
     def __init__(self, call, explore=explore, locate=locate, detail=study_detail, survey=survey, matches=matches):
         self.call, self.explore, self.locate, self.survey, self.matches = call, explore, locate, survey, matches
@@ -107,23 +108,12 @@ class Desk:
             place = self.locate(view.city, view.city_country)
             if not place:
                 raise PlanError(f"the registry has no study site in {view.city}")
-        found = self.explore(view.plan, place[:2] if place else None, view.within_km, view.age, view.treatment_type)
+        found = self.explore(view.plan, place[:2] if place else None, view.within_km, view.age, view.treatment_type, view.words)
         return found | {"place": {"lat": place[0], "lon": place[1], "city": view.city, "country": place[2]} if place else None}
 
-    def ask(self, question: str, history: list[str], filters) -> dict:
-        view = parse_view(filters) if filters else None
-        listed = self.find(view)["studies"] if view else []
-        try:
-            action, value = read_message(self.call, question, history, view, listed)
-        except PlanError:
-            return {"outcome": "refused", "message": "I could not turn that into a search. Try it in other words."}
-        if action == "refuse":
-            return {"outcome": "refused", "message": REFUSAL_TEXT[value]}
-        if action == "study":
-            if value not in {s["nct_id"] for s in listed} | set(NCT.findall(question)):
-                return {"outcome": "refused", "message": "I am not sure which trial you mean. Use its number in the list."}
-            return {"outcome": "study", "nct_id": value}
-        return self.search(value)
+    def ask(self, question: str, history: list[dict], filters):
+        """Events from the agent, one for each step and one final result."""
+        return run(self.call, self, question, history, parse_view(filters) if filters else None)
 
     def search(self, view: View) -> dict:
         found = self.find(view)
@@ -142,6 +132,8 @@ class Desk:
             options.append(("Anywhere", replace(view, city=None, city_country=None, within_km=200)))
         if view.age is not None:
             options.append(("Any age", replace(view, age=None)))
+        if view.words:
+            options.append((f"Without \"{view.words}\"", replace(view, words=None)))
         if view.treatment_type:
             options.append(("Any kind of treatment", replace(view, treatment_type=None)))
         if view.plan.phase and view.plan.condition:
@@ -152,7 +144,7 @@ class Desk:
                 return self.find(option[1])["total"]
             except (RegistryError, PlanError):
                 return 0
-        with ThreadPoolExecutor(5) as pool:
+        with ThreadPoolExecutor(6) as pool:
             totals = list(pool.map(total, options))
         return [{"label": label, "view": v.to_dict(), "total": n} for (label, v), n in zip(options, totals) if n]
 
@@ -160,7 +152,7 @@ class Desk:
         """What a broad search covers, and the one question that would narrow it most."""
         place = self.find(view)["place"]
         point = (place["lat"], place["lon"]) if place else None
-        found = self.survey(view.plan, point, view.within_km, view.age, view.treatment_type)
+        found = self.survey(view.plan, point, view.within_km, view.age, view.treatment_type, view.words)
         scale = found["total"] / max(found["read"], 1)
 
         def option(item):
@@ -168,7 +160,7 @@ class Desk:
             label = " ".join(reversed(item[0].split(", ")))
             try:
                 narrower = parse_view(view.to_dict() | {"condition": label})
-                return {"label": label, "view": narrower.to_dict(), "total": self.matches(narrower.plan, point, view.within_km, view.age, view.treatment_type)}, item[1] * scale
+                return {"label": label, "view": narrower.to_dict(), "total": self.matches(narrower.plan, point, view.within_km, view.age, view.treatment_type, view.words)}, item[1] * scale
             except (RegistryError, PlanError):
                 return None
         common = [c for c in found["conditions"] if c[1] >= found["read"] / 10][:4] if view.plan.condition else []
@@ -185,9 +177,7 @@ class Desk:
         if nct_id:
             if not NCT.fullmatch(str(nct_id)):
                 raise PlanError("that is not a trial number")
-            record = self.detail(nct_id)
-            record = record | {"description": record["description"][:4000], "criteria": record["criteria"][:5000],
-                               "sites": [f"{x['facility']}, {x['city']}, {x['country']}" for x in record["sites"][:15]]}
+            record = for_reading(self.detail(nct_id))
             return {"text": write_answer(self.call, question, view, [record], one_study=True), "status": record["status"]}
         found = self.find(view) if view else {"total": 0, "studies": []}
         if found["total"] > BROAD:
@@ -214,6 +204,28 @@ def make_handler(desk: Desk, limits: Limits):
 
         def reply_json(self, status: int, data: dict) -> None:
             self.reply(status, json.dumps(data).encode(), "application/json")
+
+        def stream(self, events) -> None:
+            """Send each event as it happens, so the page can show the steps. A failure after the start is an event too."""
+            self.send_response(200)
+            for name, value in (("Content-Type", "text/event-stream"), ("Cache-Control", "no-cache"), ("X-Content-Type-Options", "nosniff")):
+                self.send_header(name, value)
+            self.end_headers()
+
+            def send(event: dict) -> None:
+                self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+                self.wfile.flush()
+            try:
+                for event in events:
+                    send(event)
+            except (BrokenPipeError, ConnectionResetError):
+                return  # the visitor left
+            except PlanError as error:
+                send({"error": f"I could not run that search: {error}."})
+            except Unavailable as error:
+                send({"error": str(error)})
+            except RegistryError:
+                send({"error": "ClinicalTrials.gov did not answer, so no result is shown. Try again."})
 
         def visitor(self) -> str:
             # Only a proxy on this machine may name the visitor; it appends the address last.
@@ -259,9 +271,10 @@ def make_handler(desk: Desk, limits: Limits):
                 if self.path == "/api/answer":
                     return self.reply_json(200, desk.answer(question, data.get("view"), data.get("nct_id")))
                 history = data.get("history") or []
-                if not isinstance(history, list):
-                    raise PlanError("the history must be a list")
-                self.reply_json(200, desk.ask(question, [str(h)[:MAX_QUESTION] for h in history[-6:]], data.get("view")))
+                if not isinstance(history, list) or not all(isinstance(h, dict) for h in history):
+                    raise PlanError("the history must be a list of questions and answers")
+                history = [{"question": str(h.get("question") or "")[:MAX_QUESTION], "answer": str(h.get("answer") or "")[:900]} for h in history[-4:]]
+                self.stream(desk.ask(question, history, data.get("view")))
             except (PlanError, json.JSONDecodeError, UnicodeDecodeError) as error:
                 self.reply_json(400, {"message": f"I could not run that search: {error}."})
             except Unavailable as error:
@@ -275,9 +288,9 @@ def make_handler(desk: Desk, limits: Limits):
     return Handler
 
 
-def serve(host: str, port: int, call=None) -> None:
-    """Run the page. Without a model call of its own, it uses the free OpenRouter models."""
+def serve(host: str, port: int) -> None:
+    """Run the page with the free OpenRouter models."""
     limits = Limits(per_day=int(os.environ.get("TRIAL_DESK_DAILY_CALLS", "50")))
-    server = ThreadingHTTPServer((host, port), make_handler(Desk(call or openrouter(limits)), limits))
+    server = ThreadingHTTPServer((host, port), make_handler(Desk(openrouter(limits)), limits))
     print(f"trial-desk is on http://{host}:{server.server_address[1]}", flush=True)
     server.serve_forever()

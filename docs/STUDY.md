@@ -8,7 +8,7 @@ Ask a question such as "Cystic fibrosis trials near Lyon for a 12-year-old". The
 
 A broad question such as "clinical trials for IBD" matches hundreds of trials. The page then counts what they test and their phases, and asks one question to narrow them, such as Crohn disease or ulcerative colitis. Those counts come from the registry, not from the model.
 
-A language model does two things: it turns each message into search filters, and it writes the short answer from the registry records it is given. Code checks the filters, runs the search, measures the distances and counts the trials. An answer that cites a trial outside those records is not shown. The model can still misread a question or a record, so the filters stay on screen and can be edited, and every trial links to its official record.
+The question goes to an agent. It has three tools: search the registry, read one full record, or decline. It sees what each search returns and can search again before it answers, for example when a follow-up names a blood test and not a disease. It stops after at most seven model turns. Code checks each tool call, runs the search, measures the distances and counts the trials. An answer that cites a trial no tool returned is sent back to the agent, and is not shown if it stays wrong. The model can still misread a question or a record, so the steps and filters stay on screen, and every trial links to its official record.
 
 The [results](#results) below test the command line, which uses an earlier prompt. The page's conversation and written answers have not been scored yet, and neither have the free models it uses by default. I only tried the models on a few questions to choose them. The written answers can contain small mistakes, such as saying that a trial compares a drug with a placebo when the record lists none.
 
@@ -20,7 +20,7 @@ export TRIAL_DESK_OPENROUTER_KEY=...    # a free OpenRouter key
 trial-desk serve                        # http://127.0.0.1:8080
 ```
 
-`trial-desk serve --backend hermes` uses Hermes Agent with a Codex login instead of an OpenRouter key. `TRIAL_DESK_MODELS` sets the models to try in order, and `TRIAL_DESK_DAILY_CALLS` caps the model calls per day (default 50). Questions are not logged by the server. They are sent to OpenRouter and the model's provider.
+`TRIAL_DESK_MODELS` sets the models to try in order, and `TRIAL_DESK_DAILY_CALLS` caps the model calls per day (default 50). Questions are not logged by the server. They are sent to OpenRouter and the model's provider.
 
 ## Use the command line
 
@@ -139,7 +139,7 @@ Python 3.11 or later. No runtime dependencies.
 
 ```
 pip install -e ".[test]"
-pytest -q                               # 84 tests, no network
+pytest -q                               # 87 tests, no network
 trial-desk eval --planner keyword       # the baseline table above
 trial-desk ask "List the top 3 completed trials for malaria"
 trial-desk check-gold                   # 33 live registry calls; add --cases evals/heldout.jsonl for 47 more
@@ -154,7 +154,8 @@ trial-desk check-gold                   # 33 live registry calls; add --cases ev
 | `trial_desk/registry.py` | Plan to API request, retries, response parsing |
 | `trial_desk/service.py` | `ask`: plan, run, render, refuse or fail |
 | `trial_desk/evaluate.py` | Scoring against the labelled questions |
-| `trial_desk/assistant.py` | The two model steps of the page: message to filters, and records to a cited answer |
+| `trial_desk/agent.py` | The agent loop of the page: its instructions, its tools and the checks on its answer |
+| `trial_desk/assistant.py` | The filters of the page, and short answers about given records |
 | `trial_desk/web.py`, `trial_desk/static/` | The web server, its request limits and the page |
 | `trial_desk/cli.py` | The command line and the three model backends |
 | `evals/cases.jsonl` | The 42 labelled questions |

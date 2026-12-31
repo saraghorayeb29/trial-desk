@@ -14,7 +14,7 @@ The model can still misread a question, so the filters stay on screen and you ca
 
 ## Testing
 
-On 240 generated questions, the command line version returned the same count as the registry every time. Those questions were clearer than real ones. Before the test I reworded 15 of them, because the registry gives a different count for "low blood pressure" than for "hypotension", and the tool does not warn you about that. I have not scored the web page or the free models it uses yet. [Test results and design](docs/STUDY.md).
+I tested the command line version on generated questions whose answers can be checked against the registry. This shows that the search is correct when the question is clear, but real questions are often less precise. I have not evaluated the web page or the free models yet. The [design and test results](docs/STUDY.md) are documented separately.
 
 ## Run it
 

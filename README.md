@@ -2,6 +2,8 @@
 
 Ask about clinical trials in plain English and see the answer, the trials and a map. The data comes live from ClinicalTrials.gov.
 
+[Try it](https://saraghorayeb.dev/trial-desk/)
+
 ![Recruiting migraine trials near London: a short answer with numbered sources, the filters, the list of trials and a map](docs/trial-desk.png)
 
 You can ask for "cystic fibrosis trials near Lyon for a 12-year-old", then follow up with "only the ones testing a drug". The nearest open sites come first, and trials that do not accept that age are left out. If a question is too broad, the page shows what the trials cover and asks one question to narrow them down.

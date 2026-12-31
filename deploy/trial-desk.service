@@ -1,0 +1,22 @@
+[Unit]
+Description=Trial Desk web app
+After=network-online.target
+
+[Service]
+WorkingDirectory=/opt/trial-desk
+ExecStart=/usr/bin/python3 -B -m trial_desk.cli serve --port 8120
+EnvironmentFile=/etc/trial-desk.env
+DynamicUser=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=500M
+TasksMax=100
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

@@ -29,7 +29,7 @@ TILES = "https://tiles.openfreemap.org"
 POLICY = (f"default-src 'self'; connect-src 'self' {TILES}; img-src 'self' data: blob: {TILES}; worker-src blob:; "
           "style-src 'self' 'unsafe-inline'")
 STUDY_PATH = re.compile(r"/api/study/(NCT\d{8})")
-MODELS = "z-ai/glm-5.3:free,google/gemma-4-31b-it:free"
+MODELS = "nvidia/nemotron-3-ultra-550b-a55b:free,nvidia/nemotron-3.5-super-vl:free"
 MAX_QUESTION, MAX_BODY, CACHE_SECONDS, MAX_LISTED = 300, 8000, 600, 200
 BROAD = 30  # above this many matches, the page shows what they cover and asks one question
 

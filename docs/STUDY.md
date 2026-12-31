@@ -10,7 +10,7 @@ A broad question such as "clinical trials for IBD" matches hundreds of trials. T
 
 A language model does two things: it turns each message into search filters, and it writes the short answer from the registry records it is given. Code checks the filters, runs the search, measures the distances and counts the trials. An answer that cites a trial outside those records is not shown. The model can still misread a question or a record, so the filters stay on screen and can be edited, and every trial links to its official record.
 
-The [results](#results) below test the command line, which uses an earlier prompt. The page's conversation and written answers have not been scored yet, and neither have the free models it uses by default.
+The [results](#results) below test the command line, which uses an earlier prompt. The page's conversation and written answers have not been scored yet, and neither have the free models it uses by default. I only tried the models on a few questions to choose them. The written answers can contain small mistakes, such as saying that a trial compares a drug with a placebo when the record lists none.
 
 ## Run the web page
 
@@ -139,7 +139,7 @@ Python 3.11 or later. No runtime dependencies.
 
 ```
 pip install -e ".[test]"
-pytest -q                               # 71 tests, no network
+pytest -q                               # 82 tests, no network
 trial-desk eval --planner keyword       # the baseline table above
 trial-desk ask "List the top 3 completed trials for malaria"
 trial-desk check-gold                   # 33 live registry calls; add --cases evals/heldout.jsonl for 47 more

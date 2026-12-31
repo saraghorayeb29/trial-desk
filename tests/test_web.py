@@ -226,3 +226,17 @@ def test_repeated_searches_use_the_kept_answer():
     search = cached(lambda plan: calls.append(plan) or len(calls), 4)
     assert search(Plan("count", condition="asthma")) == search(Plan("count", condition="asthma"))
     assert len(calls) == 1
+
+
+def test_country_forms_become_the_registry_name():
+    from trial_desk.assistant import parse_view
+    for given, name in (("USA", "United States"), ("U.S.", "United States"), ("UK", "United Kingdom"), ("Lyon, France", "France"), ("Spain", "Spain")):
+        assert parse_view({"condition": "asthma", "city": "X", "city_country": given}).city_country == name
+        assert parse_view({"condition": "asthma", "country": given}).plan.country == name
+
+
+def test_small_format_slips_from_the_model_are_accepted():
+    from trial_desk.assistant import _parse_reply
+    reply = '{"action": "search", "filters": {"condition": "asthma", "treatment_type": ["DEVICE"]}}'
+    action, view = _parse_reply(reply)
+    assert (action, view.plan.condition, view.treatment_type) == ("search", "asthma", "DEVICE")

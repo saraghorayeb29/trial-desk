@@ -12,6 +12,9 @@ TREATMENT_TYPES = ("DRUG", "BIOLOGICAL", "DEVICE", "PROCEDURE", "BEHAVIORAL", "G
                    "DIAGNOSTIC_TEST", "COMBINATION_PRODUCT", "OTHER")
 NCT = re.compile(r"NCT\d{8}")
 SHOWN = 8  # studies the model reads for one answer
+COUNTRIES = {"US": "United States", "USA": "United States", "UNITED STATES OF AMERICA": "United States", "UK": "United Kingdom",
+             "GB": "United Kingdom", "GREAT BRITAIN": "United Kingdom", "ENGLAND": "United Kingdom", "SCOTLAND": "United Kingdom",
+             "WALES": "United Kingdom", "FR": "France", "DE": "Germany", "ES": "Spain", "IT": "Italy"}
 
 READ = """You read the latest message in a conversation about clinical trials and reply with one JSON object and nothing else.
 
@@ -72,11 +75,20 @@ class View:
         return filters | {k: v for k, v in rest.items() if v is not None}
 
 
+def country_name(value) -> str:
+    """The registry's name for a country, from forms such as "USA" or "Lyon, France"."""
+    name = str(value).split(",")[-1].strip()
+    return COUNTRIES.get(name.upper().replace(".", ""), name)
+
+
 def parse_view(raw) -> View:
     """Validate filters from the model or the page, or raise PlanError."""
     if not isinstance(raw, dict):
         raise PlanError("the filters must be a JSON object")
     raw = {k: v for k, v in raw.items() if v not in (None, "", [])}
+    raw |= {k: country_name(raw[k]) for k in ("country", "city_country") if k in raw}
+    if isinstance(raw.get("treatment_type"), list) and len(raw["treatment_type"]) == 1:
+        raw["treatment_type"] = raw["treatment_type"][0]
     place = {}
     for name in ("city", "city_country"):
         value = raw.pop(name, None)
@@ -124,7 +136,7 @@ def _parse_reply(reply: str):
             raise PlanError("a study needs an nct_id")
         return "study", data["nct_id"]
     if action == "search":
-        return "search", parse_view(data)
+        return "search", parse_view(data["filters"] if set(data) == {"filters"} else data)
     raise PlanError("action must be search, study or refuse")
 
 

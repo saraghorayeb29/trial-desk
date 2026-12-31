@@ -139,7 +139,7 @@ Python 3.11 or later. No runtime dependencies.
 
 ```
 pip install -e ".[test]"
-pytest -q                               # 87 tests, no network
+pytest -q                               # 89 tests, no network
 trial-desk eval --planner keyword       # the baseline table above
 trial-desk ask "List the top 3 completed trials for malaria"
 trial-desk check-gold                   # 33 live registry calls; add --cases evals/heldout.jsonl for 47 more

@@ -3,7 +3,35 @@ const PHASES = { EARLY_PHASE1: "Early phase 1", PHASE1: "Phase 1", PHASE2: "Phas
 const STATUS = { RECRUITING: "Recruiting", NOT_YET_RECRUITING: "Not yet recruiting", ACTIVE_NOT_RECRUITING: "Running, closed to new people", COMPLETED: "Completed", ENROLLING_BY_INVITATION: "By invitation", TERMINATED: "Stopped early", WITHDRAWN: "Withdrawn", SUSPENDED: "Paused" };
 const KINDS = { DRUG: "Drug", BIOLOGICAL: "Biological", DEVICE: "Device", PROCEDURE: "Procedure", BEHAVIORAL: "Behavioural", GENETIC: "Genetic", DIETARY_SUPPLEMENT: "Supplement", RADIATION: "Radiation", DIAGNOSTIC_TEST: "Diagnostic test" };
 const EXAMPLES = ["Cystic fibrosis trials near Lyon for a 12-year-old", "Phase 3 breast cancer trials in Spain", "Type 1 diabetes device trials near Boston", "Recruiting migraine trials near London"];
-const state = { view: null, data: null, history: [], busy: false, shown: 20, pins: [] };
+const state = { view: null, data: null, history: [], busy: false, shown: 20, pins: [], last: null, panel: null, request: 0, restoring: false };
+const saved = new Map();
+let focusAfterBack = null;
+
+function snapshot() {
+  return { view: state.view, data: state.data, history: state.history, last: state.last, shown: state.shown, thread: $("#thread").innerHTML };
+}
+function remember(mode = "push", panel = null) {
+  if (state.restoring) return;
+  const key = `${Date.now()}-${Math.random()}`;
+  const value = snapshot(); saved.set(key, value);
+  try { sessionStorage.setItem("trial-desk:" + key, JSON.stringify(value)); } catch {}
+  history[mode + "State"]({ key, panel }, "", state.view ? "#" + encodeURIComponent(JSON.stringify(state.view)) : "./");
+  state.panel = panel;
+}
+function rebind() {
+  document.querySelectorAll(".turn .cite").forEach(button => {
+    const id = button.dataset.id;
+    button.onclick = () => open(id); button.onmouseenter = () => highlight(id); button.onmouseleave = () => highlight();
+  });
+}
+function restore(value) {
+  state.restoring = true;
+  state.view = value.view; state.data = value.data; state.history = value.history || []; state.last = value.last || null; state.shown = value.shown || 20;
+  $("#thread").innerHTML = value.thread || ""; rebind(); closePanel(false);
+  if (state.data) { document.body.classList.remove("start"); filters(); list(); draw(); $("#cover").replaceChildren(); state.cover = state.data.total > 30 ? cover(state.data) : null; }
+  else { document.body.classList.add("start"); $("#filters").replaceChildren(); $("#cover").replaceChildren(); $("#results").replaceChildren(); }
+  state.restoring = false;
+}
 
 function el(tag, attrs = {}, ...kids) {
   const node = document.createElement(tag);
@@ -63,12 +91,13 @@ async function ask(text) {
     state.history.push({ question: text, answer: (data.text || data.message || "").slice(0, 900) });
     if (data.outcome === "refused") finish(el("p", {}, data.message));
     else {
-      if (data.studies) show(data);
+      if (data.studies) show(data, false);
       if (data.nct_id) highlight(data.nct_id);
       state.last = text + JSON.stringify(state.view);
       finish(...(data.text ? written(data, data.nct_id) : [el("p", { class: data.studies?.length ? "small" : "" }, data.studies && !data.studies.length ? "No trial matches all of that." : "No written answer this time. The trials are in the list.")]));
     }
-  } catch (e) { finish(el("p", {}, e.message)); }
+    remember();
+  } catch (e) { finish(el("p", {}, e.message)); remember(); }
   state.busy = false; document.querySelectorAll(".ask button").forEach(b => b.disabled = false);
 }
 function cite(id) {
@@ -110,12 +139,12 @@ async function narrow(label, patch) {  // a choice under a broad search: no mode
 }
 
 /* Filters */
-async function change(patch) {
+async function change(patch, navigate = true) {
   const view = { ...state.view, ...patch };
   for (const k of Object.keys(view)) if (view[k] == null || view[k] === "") delete view[k];
   if (!view.city) { delete view.city_country; delete view.within_km; }
   $("#results").style.opacity = .5;
-  try { show(await post("api/search", { view })); } catch (e) { filters(); $("#results").prepend(el("p", { class: "count", role: "alert" }, e.message)); }
+  try { show(await post("api/search", { view }), navigate); } catch (e) { filters(); $("#results").prepend(el("p", { class: "count", role: "alert" }, e.message.replace("the plan has no filter, so it would match every study", "Add a filter before searching"))); }
   $("#results").style.opacity = 1;
 }
 function filters() {
@@ -143,12 +172,12 @@ function filters() {
 }
 
 /* Results */
-function show(data) {
+function show(data, navigate = true) {
   state.view = data.view; state.data = data; state.shown = 20;
-  history.replaceState(null, "", "#" + encodeURIComponent(JSON.stringify(data.view)));
   document.querySelectorAll(".turn .cite").forEach(c => c.textContent = number(c.dataset.id) || c.dataset.id);  // the list changed, so the numbers do too
   filters(); list(); draw();
   $("#cover").replaceChildren(); state.cover = data.total > 30 ? cover(data) : null;
+  if (navigate) remember();
 }
 async function cover(data) {  // what a broad search covers, and one question to narrow it
   let c;
@@ -187,12 +216,14 @@ function list() {
 }
 
 /* Study panel */
-async function open(id) {
-  const panel = $("#panel"); panel.hidden = false; panel.scrollTop = 0; highlight(id);
-  const close = el("button", { class: "close", onclick: closePanel }, "Close");
-  panel.replaceChildren(close, el("p", { class: "wait" }, "Loading the record"));
+async function open(id, navigate = true) {
+  if (navigate) remember("push", id);
+  const request = ++state.request, panel = $("#panel"); state.panel = id; state.focus = document.activeElement; panel.hidden = false; panel.scrollTop = 0; highlight(id);
+  const close = el("button", { class: "close", onclick: () => closePanel(true) }, "Close");
+  panel.replaceChildren(close, el("p", { class: "wait" }, "Loading the record")); close.focus();
   try {
     const reply = await fetch(`api/study/${id}`), s = await reply.json();
+    if (request !== state.request || state.panel !== id) return;
     if (!reply.ok) throw new Error(s.message);
     const at = state.data?.place, far = x => at && x.geoPoint ? Math.hypot(x.geoPoint.lat - at.lat, (x.geoPoint.lon - at.lon) * Math.cos(at.lat * Math.PI / 180)) : 1e9;
     const sites = [...s.sites].sort((a, b) => far(a) - far(b)), line = x => el("li", {}, [x.facility, x.city, x.country].filter(Boolean).join(", "));
@@ -202,7 +233,7 @@ async function open(id) {
       s.interventions.length ? [el("h3", {}, "What is tested"), el("ul", {}, s.interventions.map(i => el("li", {}, i.name)))] : null,
       s.criteria ? [el("h3", {}, "Who can take part"), el("details", {}, el("summary", {}, "Read the full criteria"), el("p", { class: "text" }, s.criteria))] : null,
       sites.length ? [el("h3", {}, at ? `Sites, nearest to ${at.city} first` : "Sites"), el("ul", {}, sites.slice(0, 6).map(line)), sites.length > 6 ? el("details", {}, el("summary", {}, `All ${sites.length} sites`), el("ul", {}, sites.slice(6).map(line))) : null] : null].flat().filter(Boolean));
-  } catch (e) { panel.replaceChildren(close, el("p", {}, e.message)); }
+  } catch (e) { if (request === state.request && state.panel === id) panel.replaceChildren(close, el("p", {}, e.message)); }
 }
 async function involve(id, button) {  // the answer stays with the trial, so the search results do not move
   const box = $("#involve"); button.disabled = true;
@@ -213,7 +244,11 @@ async function involve(id, button) {  // the answer stays with the trial, so the
     box.replaceChildren(...written(a, id, true));
   } catch (e) { box.replaceChildren(el("p", { class: "small" }, `No written answer: ${e.message}`)); button.disabled = false; }
 }
-function closePanel() { $("#panel").hidden = true; highlight(); }
+function closePanel(navigate = false) {
+  const was = state.panel; state.panel = null; state.request++; $("#panel").hidden = true; highlight();
+  if (navigate && was) { focusAfterBack = state.focus?.dataset.id || null; history.back(); }
+  else if (state.focus?.isConnected) state.focus.focus();
+}
 
 /* Map */
 const map = new maplibregl.Map({ container: "map", style: "map.json", center: [5, 35], zoom: 1.3, attributionControl: { compact: true } });
@@ -262,5 +297,18 @@ function highlight(id) {
 /* Start */
 document.querySelectorAll(".ask").forEach(f => f.onsubmit = e => { e.preventDefault(); const input = f.querySelector("input"), text = input.value.trim(); if (text.length > 2 && !state.busy) { input.value = ""; ask(text); } });
 $("#examples").append(...EXAMPLES.map(t => el("button", { class: "pill", onclick: () => ask(t) }, t)));
-document.addEventListener("keydown", e => { if (e.key === "Escape") closePanel(); });
-if (location.hash.length > 1) try { state.view = JSON.parse(decodeURIComponent(location.hash.slice(1))); document.body.classList.remove("start"); change({}); } catch { history.replaceState(null, "", "./"); }
+document.addEventListener("keydown", e => { if (e.key === "Escape" && state.panel) closePanel(true); });
+addEventListener("popstate", async e => {
+  const stored = e.state?.key && (saved.get(e.state.key) || JSON.parse(sessionStorage.getItem("trial-desk:" + e.state.key) || "null"));
+  if (stored) restore(stored); else restore({ view: null, data: null, history: [], last: null, shown: 20, thread: "" });
+  if (e.state?.panel) await open(e.state.panel, false);
+  else if (focusAfterBack) { document.querySelector(`[data-id="${focusAfterBack}"]`)?.focus(); focusAfterBack = null; }
+});
+(async function start() {
+  const stored = history.state?.key && (saved.get(history.state.key) || JSON.parse(sessionStorage.getItem("trial-desk:" + history.state.key) || "null"));
+  if (stored) { restore(stored); if (history.state.panel) await open(history.state.panel, false); return; }
+  if (location.hash.length > 1) try {
+    state.view = JSON.parse(decodeURIComponent(location.hash.slice(1))); document.body.classList.remove("start"); await change({}, false); remember("replace");
+  } catch { restore({ view: null, data: null, history: [], thread: "" }); remember("replace"); }
+  else remember("replace");
+})();

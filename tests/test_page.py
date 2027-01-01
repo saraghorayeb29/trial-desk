@@ -1,0 +1,205 @@
+"""Browser tests for the page. The registry and model are deterministic fakes."""
+from http.server import ThreadingHTTPServer
+import json
+import os
+import re
+import threading
+import time
+
+import pytest
+
+from trial_desk.registry import RegistryError
+from trial_desk.web import Desk, Limits, Unavailable, make_handler
+
+pw = pytest.importorskip("playwright.sync_api")
+expect = pw.expect
+
+
+def study(name, n):
+    return {"nct_id": f"NCT{sum(map(ord, name)):04d}{n:04d}", "title": f"{name.title()} study {n}", "status": "RECRUITING",
+            "phases": ["PHASE3"], "sponsor": "S", "enrollment": 12, "start_date": "2024-01", "min_age": "6 Years",
+            "max_age": None, "summary": "Text <img src=x onerror=window.hacked=1>", "measures": [], "treatments": ["Drug"],
+            "treatment_types": ["DRUG"], "sites": [{"lat": 45.7, "lon": 4.8, "city": "Lyon", "country": "France"}], "near": None}
+
+
+def explore(plan, point, within, age, kind, words):
+    if plan.condition == "broken":
+        raise RegistryError("HTTP 500")
+    total = 0 if age == 99 else {"asthma": 3, "eczema": 2, "cancer": 500}.get(plan.condition, 1)
+    return {"total": total, "studies": [study(plan.condition or "any", n) for n in range(1, min(total, 200) + 1)], "source": ""}
+
+
+def detail(nct_id):
+    time.sleep(.15 if nct_id.endswith("0001") else .01)
+    return {"nct_id": nct_id, "url": "https://clinicaltrials.gov/study/" + nct_id, "title": "Record " + nct_id,
+            "status": "RECRUITING", "summary": "A summary.", "description": "", "conditions": [], "interventions": [],
+            "outcomes": [], "criteria": "Adults", "sex": "ALL", "min_age": None, "max_age": None,
+            "sites": [{"facility": "Hospital", "city": "Lyon", "country": "France", "status": "RECRUITING", "geoPoint": None}]}
+
+
+class Model:
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, messages, tools=None, last=False):
+        self.calls += 1
+        text = messages[-1]["content"]
+        if not tools:
+            ids = re.findall(r"NCT\d{8}", text)
+            return {"content": f"You would visit the clinic [{ids[-1]}]."}
+        if messages[-1]["role"] == "tool":
+            ids = re.findall(r"NCT\d{8}", text)
+            return {"content": f"One trial tests a drug [{ids[0]}]."} if ids else {"content": "No trial."}
+        if "busy" in text:
+            raise Unavailable("The free model is busy. Try again in a minute.")
+        if "best" in text:
+            name, args = "decline", {"reason": "medical_advice"}
+        else:
+            name, args = "search_trials", {"condition": text.split()[-1]}
+        return {"tool_calls": [{"id": "1", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with pw.sync_playwright() as play:
+        browser = play.chromium.launch(channel=os.environ.get("TRIAL_DESK_BROWSER", "chrome"))
+        yield browser
+        browser.close()
+
+
+@pytest.fixture
+def page(browser):
+    model = Model()
+    survey = lambda *a: {"total": 500, "read": 500, "conditions": [], "kinds": [("DRUG", 300), ("DEVICE", 100)], "phases": [("PHASE2", 90), ("PHASE3", 80)]}
+    desk = Desk(model, explore, lambda *a: (45.7, 4.8, "France"), detail, survey, lambda *a: 1)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(desk, Limits(per_minute=1000)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    context = browser.new_context(viewport={"width": 1280, "height": 800})
+    context.route(lambda u: "127.0.0.1" not in u, lambda route: route.abort())
+    page = context.new_page()
+    page.set_default_timeout(8000)
+    page.errors = []
+    page.on("pageerror", lambda e: page.errors.append(str(e)))
+    page.address = f"http://127.0.0.1:{server.server_address[1]}/"
+    page.goto(page.address)
+    yield page
+    context.close(); server.shutdown(); server.server_close()
+    assert not page.errors, page.errors
+
+
+def ask(page, text, selector="#home .ask"):
+    page.locator(selector + " input").fill(text)
+    page.locator(selector + " input").press("Enter")
+    expect(page.locator(".turn h2").last).to_have_text(text)
+    expect(page.locator(".turn .wait")).to_have_count(0)
+
+
+def follow(page, text):
+    ask(page, text, ".follow")
+
+
+def shows(page, name):
+    expect(page.locator(".card h3").first).to_contain_text(name.title())
+
+
+def test_back_from_trial_returns_to_results(page):
+    ask(page, "trials asthma")
+    page.locator(".card").first.click()
+    expect(page.locator("#panel h2")).to_be_visible()
+    page.go_back()
+    expect(page.locator("#panel")).to_be_hidden()
+    shows(page, "asthma")
+
+
+def test_back_and_forward_restore_conversation_and_results(page):
+    ask(page, "trials asthma")
+    follow(page, "actually eczema")
+    shows(page, "eczema")
+    page.go_back(); shows(page, "asthma")
+    expect(page.locator(".turn")).to_have_count(1)
+    page.go_forward(); shows(page, "eczema")
+    expect(page.locator(".turn")).to_have_count(2)
+
+
+def test_back_from_first_results_returns_home(page):
+    ask(page, "trials asthma")
+    page.go_back()
+    expect(page.locator("#home")).to_be_visible()
+    expect(page.locator(".card")).to_have_count(0)
+    page.go_forward(); shows(page, "asthma")
+
+
+def test_filter_change_is_in_history(page):
+    ask(page, "trials asthma")
+    with page.expect_response(re.compile(r"/api/search$")) as response:
+        page.get_by_label("Any phase").select_option("PHASE3")
+    assert response.value.ok
+    expect(page.get_by_label("Any phase")).to_have_value("PHASE3")
+    page.go_back()
+    expect(page.get_by_label("Any phase")).to_have_value("")
+
+
+def test_reload_restores_results_and_conversation(page):
+    ask(page, "trials asthma"); follow(page, "actually eczema")
+    page.reload(); shows(page, "eczema")
+    expect(page.locator(".turn")).to_have_count(2)
+
+
+def test_double_click_asks_once(page):
+    page.locator("#home .ask input").fill("trials asthma")
+    page.locator("#home .ask button").dblclick()
+    shows(page, "asthma")
+    expect(page.locator(".turn")).to_have_count(1)
+
+
+def test_failures_leave_a_working_page(page):
+    ask(page, "busy")
+    expect(page.locator(".turn").last).to_contain_text("busy")
+    follow(page, "trials asthma"); shows(page, "asthma")
+
+
+def test_involve_stays_in_panel(page):
+    ask(page, "trials asthma")
+    page.locator(".card").first.click()
+    page.get_by_role("button", name="What would it involve?").click()
+    expect(page.locator("#involve")).to_contain_text("visit the clinic")
+    expect(page.locator(".turn")).to_have_count(1)
+
+
+def test_last_rapidly_opened_trial_wins(page):
+    ask(page, "trials asthma")
+    ids = page.locator(".card").evaluate_all("x => x.map(c => c.dataset.id)")
+    page.evaluate("ids => { open(ids[0]); open(ids[1]); }", ids)
+    expect(page.locator("#panel h2")).to_have_text("Record " + ids[1])
+
+
+def test_escape_closes_panel_and_restores_focus(page):
+    ask(page, "trials asthma")
+    card = page.locator(".card").nth(1)
+    card.focus(); page.keyboard.press("Enter")
+    expect(page.locator("#panel .close")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator("#panel")).to_be_hidden()
+    expect(card).to_be_focused()
+
+
+def test_registry_text_is_text_not_html(page):
+    ask(page, "trials asthma")
+    assert page.evaluate("window.hacked") is None
+
+
+@pytest.mark.parametrize("width", [320, 390, 768, 1280])
+def test_layout_fits(page, width):
+    page.set_viewport_size({"width": width, "height": 740})
+    ask(page, "trials cancer")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.locator(".card").first.click()
+    expect(page.locator("#panel .close")).to_be_in_viewport()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_removing_only_filter_gives_plain_message(page):
+    ask(page, "trials asthma")
+    page.locator("#filters .f", has_text="Condition").get_by_label("Remove").click()
+    expect(page.locator("#results [role=alert]")).to_contain_text("Add a filter")
+    assert "plan" not in page.locator("#results [role=alert]").inner_text()

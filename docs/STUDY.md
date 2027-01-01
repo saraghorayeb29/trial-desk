@@ -15,7 +15,7 @@ The [results](#results) below test the command line, which uses an earlier promp
 ## Run the web page
 
 ```
-pip install -e .
+pip install -e ".[web]"
 export TRIAL_DESK_OPENROUTER_KEY=...    # a free OpenRouter key
 trial-desk serve                        # http://127.0.0.1:8080
 ```

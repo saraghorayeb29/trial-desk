@@ -14,7 +14,6 @@ from .evaluate import CASES, evaluate, format_report, load_cases
 from .planner import keyword_planner, model_planner
 from .registry import run
 from .service import ask
-from .web import serve
 
 
 def chat_completions(prompt: str) -> str:
@@ -134,6 +133,7 @@ def main(argv=None) -> int:
     web.add_argument("--port", type=int, default=8080)
     args = parser.parse_args(argv)
     if args.command == "serve":
+        from .web import serve  # the page needs the "web" extra, and the other commands do not
         serve(args.host, args.port)
         return 0
     if args.command == "ask":

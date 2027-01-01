@@ -11,7 +11,8 @@ requires-python = ">=3.11"
 dependencies = []
 
 [project.optional-dependencies]
-test = ["pytest"]
+web = ["pydantic-ai-harness==1.1.0", "pydantic-ai-slim[openrouter]==2.85.0"]
+test = ["pytest", "trial-desk[web]"]
 
 [project.scripts]
 trial-desk = "trial_desk.cli:main"

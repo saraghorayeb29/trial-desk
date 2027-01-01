@@ -1,6 +1,7 @@
 """Web page and JSON API. The model reads messages and writes short answers; the registry supplies every study and number."""
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date
 from functools import lru_cache
@@ -12,10 +13,15 @@ from pathlib import Path
 import re
 import threading
 import time
-import urllib.error
-import urllib.request
 
-from .agent import BROAD, run
+from pydantic_ai.exceptions import FallbackExceptionGroup, ModelAPIError, UnexpectedModelBehavior
+from pydantic_ai.messages import ModelResponse
+from pydantic_ai.models.fallback import FallbackModel
+from pydantic_ai.models.openrouter import OpenRouterModel
+from pydantic_ai.models.wrapper import WrapperModel
+from pydantic_ai.providers.openrouter import OpenRouterProvider
+
+from .agent import BROAD, Conversations
 from .assistant import NCT, SHOWN, View, breakdown, for_answer, for_reading, parse_view, write_answer
 from .plan import PlanError
 from .registry import RegistryError, explore, locate, matches, study_detail, survey
@@ -66,27 +72,40 @@ class Limits:
             self.used += 1
 
 
-def openrouter(limits: Limits, urlopen=urllib.request.urlopen):
-    """One model turn, as messages in and one message out. It tries each free model in turn."""
-    def call(messages: list[dict], tools: list[dict] | None = None, last: bool = False) -> dict:
-        key = os.environ.get("TRIAL_DESK_OPENROUTER_KEY")
-        if not key:
+class Metered(WrapperModel):
+    """A model whose calls count against the daily limit of the page."""
+
+    def __init__(self, wrapped, limits: Limits, key: str | None):
+        super().__init__(wrapped)
+        self.limits, self.key = limits, key
+
+    async def request(self, *args) -> ModelResponse:
+        if not self.key:
             raise Unavailable("No model is connected to this page yet.")
-        for model in os.environ.get("TRIAL_DESK_MODELS", MODELS).split(","):
-            limits.model_call()
-            body = {"model": model.strip(), "messages": messages} | ({"tools": tools, "tool_choice": "none" if last else "auto"} if tools else {})
-            request = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions", data=json.dumps(body).encode(),
-                                             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-            try:
-                with urlopen(request, timeout=45) as response:
-                    message = json.load(response)["choices"][0]["message"]
-                    usable = message.get("content") or message.get("tool_calls")
-            except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
-                continue
-            if usable:
-                return message
-        raise Unavailable("The free model is busy. Try again in a minute.")
-    return call
+        self.limits.model_call()
+        return await super().request(*args)
+
+
+def empty(response: ModelResponse) -> bool:
+    return not (response.text or response.tool_calls)
+
+
+def openrouter(limits: Limits, http_client=None) -> FallbackModel:
+    """The free models in order. The next one is tried when one fails or says nothing."""
+    key = os.environ.get("TRIAL_DESK_OPENROUTER_KEY")
+    provider = OpenRouterProvider(api_key=key or "none", http_client=http_client)
+    settings = {"timeout": 45, "max_retries": 0}
+    models = [Metered(OpenRouterModel(name.strip(), provider=provider, settings=settings), limits, key)
+              for name in os.environ.get("TRIAL_DESK_MODELS", MODELS).split(",")]
+    return FallbackModel(*models, fallback_on=[ModelAPIError, UnexpectedModelBehavior, empty])
+
+
+@contextmanager
+def busy():
+    try:
+        yield
+    except FallbackExceptionGroup:
+        raise Unavailable("The free model is busy. Try again in a minute.") from None
 
 
 def cached(function, size: int):
@@ -98,8 +117,8 @@ def cached(function, size: int):
 class Desk:
     """What the page asks for: run the agent on a message, run filters, and write an answer about records."""
 
-    def __init__(self, call, explore=explore, locate=locate, detail=study_detail, survey=survey, matches=matches):
-        self.call, self.explore, self.locate, self.survey, self.matches = call, explore, locate, survey, matches
+    def __init__(self, model, explore=explore, locate=locate, detail=study_detail, survey=survey, matches=matches):
+        self.talk, self.explore, self.locate, self.survey, self.matches = Conversations(model), explore, locate, survey, matches
         self.find, self.detail, self.cover = cached(self._find, 32), cached(detail, 128), cached(self._cover, 32)
 
     def _find(self, view: View) -> dict:
@@ -111,9 +130,14 @@ class Desk:
         found = self.explore(view.plan, place[:2] if place else None, view.within_km, view.age, view.treatment_type, view.words)
         return found | {"place": {"lat": place[0], "lon": place[1], "city": view.city, "country": place[2]} if place else None}
 
-    def ask(self, question: str, history: list[dict], filters):
+    def ask(self, question: str, history: list[dict], filters, session: str | None = None):
         """Events from the agent, one for each step and one final result."""
-        return run(self.call, self, question, history, parse_view(filters) if filters else None)
+        with busy():
+            yield from self.talk.ask(self, question, history, parse_view(filters) if filters else None, session)
+
+    def write(self, prompt: str) -> str:
+        with busy():
+            return self.talk.write(prompt)
 
     def search(self, view: View) -> dict:
         found = self.find(view)
@@ -178,15 +202,15 @@ class Desk:
             if not NCT.fullmatch(str(nct_id)):
                 raise PlanError("that is not a trial number")
             record = for_reading(self.detail(nct_id))
-            return {"text": write_answer(self.call, question, view, [record], one_study=True), "status": record["status"]}
+            return {"text": write_answer(self.write, question, view, [record], one_study=True), "status": record["status"]}
         found = self.find(view) if view else {"total": 0, "studies": []}
         if found["total"] > BROAD:
             cover = self.cover(view)
             picked = {s["nct_id"]: s for kind, _ in cover["kinds"] for s in [s for s in found["studies"] if kind in s["treatment_types"]][:2]}
             records = list(picked.values())[:SHOWN] or found["studies"][:SHOWN]
-            return {"text": write_answer(self.call, question, view, [for_answer(s, view.plan.country) for s in records], shares=breakdown(cover))}
+            return {"text": write_answer(self.write, question, view, [for_answer(s, view.plan.country) for s in records], shares=breakdown(cover))}
         studies = found["studies"][:SHOWN]
-        return {"text": write_answer(self.call, question, view, [for_answer(s, view.plan.country) for s in studies]) if studies else None}
+        return {"text": write_answer(self.write, question, view, [for_answer(s, view.plan.country) for s in studies]) if studies else None}
 
 
 def make_handler(desk: Desk, limits: Limits):
@@ -273,7 +297,7 @@ def make_handler(desk: Desk, limits: Limits):
                 if not isinstance(history, list) or not all(isinstance(h, dict) for h in history):
                     raise PlanError("the history must be a list of questions and answers")
                 history = [{"question": str(h.get("question") or "")[:MAX_QUESTION], "answer": str(h.get("answer") or "")[:900]} for h in history[-4:]]
-                self.stream(desk.ask(question, history, data.get("view")))
+                self.stream(desk.ask(question, history, data.get("view"), str(data.get("session") or "")))
             except (PlanError, json.JSONDecodeError, UnicodeDecodeError) as error:
                 self.reply_json(400, {"message": f"I could not run that search: {error}."})
             except Unavailable as error:

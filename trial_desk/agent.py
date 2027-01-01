@@ -1,14 +1,33 @@
 """The agent behind the question box. The model searches, looks at the results, and searches again or reads a trial before it answers."""
+import asyncio
+from collections import OrderedDict
+from dataclasses import dataclass, field
 from datetime import date
 import json
+import queue
+import secrets
+import sqlite3
+import threading
 import time
+from typing import Annotated, Callable, Literal
+
+from pydantic import BaseModel, BeforeValidator, Field
+from pydantic_ai import Agent, ModelRetry, RunContext, Tool, ToolOutput
+from pydantic_ai.capabilities import CompactionThreshold
+from pydantic_ai.exceptions import RunTimedOut, UnexpectedModelBehavior, UsageLimitExceeded
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.usage import UsageLimits
+from pydantic_ai_harness import ClearToolResults, GuardrailResult, OutputGuardrail, WrapUpAtLimits
+from pydantic_ai_harness.conversation_store import SqliteConversationStore
 
 from .assistant import NCT, SHOWN, TREATMENT_TYPES, View, breakdown, for_answer, for_reading, parse_view
 from .plan import PHASES, STATUSES, STUDY_TYPES, PlanError
 from .registry import RegistryError
 from .service import REFUSAL_TEXT
 
-STEPS, SECONDS, CALLS = 7, 75, 3  # model turns, total time and tool calls in one turn
+STEPS, SECONDS, RESERVE = 7, 110, 35  # model turns, total time, and the part of it kept for the final answer
+MEMORY = 30_000  # tokens in a conversation before old search results are cleared
+KEPT, KEEP_SECONDS = 300, 3600  # conversations held in memory, and for how long
 LONGEST = 120  # words in an answer before the agent is asked to shorten it
 BROAD = 30  # above this many matches, a search also returns what the whole set covers
 DECLINED = {"medical_advice": REFUSAL_TEXT["medical_advice"], "out_of_scope": REFUSAL_TEXT["out_of_scope"],
@@ -29,7 +48,7 @@ How to work
 
 How to answer
 - 2 to 4 short sentences, 80 words at most, in plain words. Explain a medical term in a few words. No heading, bold or greeting.
-- Answer the message first. Use only what the tools returned in this conversation turn.
+- Answer the message first. Use only what the tools returned in this conversation.
 - Put the trial number in square brackets at the end of each sentence about a trial, like [NCT01234567]. Never start a sentence with it.
 - When there are many matches you see only the first ones. Describe the whole set from the breakdown, with "most" or "some".
 - Mention a placebo only for a trial whose record names one. Do not say that a trial suits a person.
@@ -43,28 +62,48 @@ Trials on screen: {listed}"""
 
 RETRY = """Automatic check, not a message from the user. The user did not see your draft. {wrong}
 Then write only the answer to the user's message, without mentioning this check or the draft. The message was: {question}"""
+LAST = "Answer now from what the tools returned. Do not call a tool."
 
-TEXT = {"type": "string"}
-FILTERS = {
-    "condition": TEXT, "intervention": TEXT | {"description": "a named drug, device or procedure"},
-    "words": TEXT | {"description": "a term to find anywhere in the trial record, such as a test, marker, symptom or outcome"},
-    "sponsor": TEXT, "country": TEXT | {"description": "only for a whole country, full English name"},
-    "city": TEXT | {"description": "search near this city, English name"}, "city_country": TEXT,
-    "within_km": {"type": "integer", "description": "only when the user gives a distance"}, "age": {"type": "integer"},
-    "status": {"type": "array", "items": {"type": "string", "enum": list(STATUSES)}},
-    "phase": {"type": "array", "items": {"type": "string", "enum": list(PHASES)}},
-    "study_type": {"type": "string", "enum": list(STUDY_TYPES)}, "treatment_type": {"type": "string", "enum": list(TREATMENT_TYPES)},
-    "start_from": TEXT | {"description": "YYYY-MM-DD"}, "start_to": TEXT | {"description": "YYYY-MM-DD"}}
+as_list = BeforeValidator(lambda x: [x] if isinstance(x, str) else x)  # the free models sometimes swap a value and a list of one
+as_one = BeforeValidator(lambda x: x[0] if isinstance(x, list) and len(x) == 1 else x or None)
 
 
-def _tool(name: str, description: str, properties: dict, required: list[str]) -> dict:
-    return {"type": "function", "function": {"name": name, "description": description, "parameters": {
-        "type": "object", "properties": properties, "required": required}}}
+class Filters(BaseModel):
+    """The filters of one search. The model fills them in, and parse_view checks them again."""
+    condition: str | None = None
+    intervention: str | None = Field(None, description="a named drug, device or procedure")
+    words: str | None = Field(None, description="a term to find anywhere in the trial record, such as a test, marker, symptom or outcome")
+    sponsor: str | None = None
+    country: str | None = Field(None, description="only for a whole country, full English name")
+    city: str | None = Field(None, description="search near this city, English name")
+    city_country: str | None = None
+    within_km: int | None = Field(None, description="only when the user gives a distance")
+    age: int | None = None
+    status: Annotated[list[Literal[STATUSES]] | None, as_list] = None
+    phase: Annotated[list[Literal[PHASES]] | None, as_list] = None
+    study_type: Annotated[Literal[STUDY_TYPES] | None, as_one] = None
+    treatment_type: Annotated[Literal[TREATMENT_TYPES] | None, as_one] = None
+    start_from: str | None = Field(None, description="YYYY-MM-DD")
+    start_to: str | None = Field(None, description="YYYY-MM-DD")
 
 
-TOOLS = [_tool("search_trials", "Search the registry. Returns the number of matches and the first trials.", FILTERS, []),
-         _tool("read_trial", "Read the full record of one trial.", {"nct_id": TEXT}, ["nct_id"]),
-         _tool("decline", "End without an answer.", {"reason": {"type": "string", "enum": list(DECLINED)}}, ["reason"])]
+@dataclass
+class Turn:
+    """One message from the user, and what the agent has done about it so far."""
+    desk: object
+    question: str
+    view: View | None
+    emit: Callable[[dict], None]
+    seen: set[str]  # trials that a tool returned in this conversation
+    listed: list[dict] = field(default_factory=list)
+    shown: tuple[View, int] | None = None
+    opened: dict[str, str] = field(default_factory=dict)
+    failed: RegistryError | None = None
+
+
+@dataclass
+class Declined:
+    reason: str
 
 
 def describe(view: View) -> str:
@@ -76,13 +115,64 @@ def describe(view: View) -> str:
     return ", ".join(p for p in parts if p) or "all trials"
 
 
+def instructions(ctx: RunContext[Turn]) -> str:
+    turn = ctx.deps
+    return SYSTEM.format(today=date.today().isoformat(), current=json.dumps(turn.view.to_dict()) if turn.view else "none",
+                         listed=json.dumps([{"number": i, "nct_id": s["nct_id"], "title": s["title"]} for i, s in enumerate(turn.listed, 1)]))
+
+
+def search_trials(ctx: RunContext[Turn], filters: Filters) -> dict:
+    """Search the registry. Returns the number of matches and the first trials."""
+    turn = ctx.deps
+    try:
+        wanted = parse_view({k: v for k, v in filters.model_dump().items() if v not in (None, "", [])})
+        label = describe(wanted)
+        turn.emit({"doing": f"Searching: {label}"})
+        found = turn.desk.find(wanted)
+        result = {"total": found["total"], "trials": [for_answer(s, wanted.plan.country) for s in found["studies"][:SHOWN]]}
+        if found["total"] > BROAD:
+            result["breakdown"] = breakdown(turn.desk.cover(wanted))
+    except PlanError as error:
+        raise ModelRetry(f"{error}. Correct the call and try again.") from None
+    except RegistryError as error:
+        turn.failed = error
+        return {"error": "The registry did not answer. Try once more."}
+    if found["total"] or turn.shown is None or not turn.shown[1]:
+        turn.shown = (wanted, found["total"])
+    turn.seen.update(s["nct_id"] for s in result["trials"])
+    turn.emit({"done": label, "total": found["total"]})
+    return result
+
+
+def read_trial(ctx: RunContext[Turn], nct_id: str) -> dict:
+    """Read the full record of one trial."""
+    turn = ctx.deps
+    if not NCT.fullmatch(nct_id):
+        raise ModelRetry("nct_id must look like NCT01234567. Correct the call and try again.")
+    turn.emit({"doing": f"Reading {nct_id}"})
+    try:
+        record = turn.desk.detail(nct_id)
+    except RegistryError as error:
+        turn.failed = error
+        return {"error": "The registry did not answer. Try once more."}
+    turn.seen.add(nct_id)
+    turn.opened[nct_id] = record["status"]
+    turn.emit({"done": f"Read {nct_id}"})
+    return for_reading(record)
+
+
+def decline(reason: Literal[tuple(DECLINED)]) -> Declined:
+    """End without an answer."""
+    return Declined(reason)
+
+
 def problem(text: str, seen: set[str], broad: bool) -> str | None:
     """Why an answer cannot be shown: it may cite only trials that a tool returned, and must cite one unless it sums up a broad search."""
     cited = set(NCT.findall(text))
     if not seen:
         return "You have not looked at any trial. Use search_trials or read_trial first, or call decline."
     if cited - seen:
-        return f"You cited {sorted(cited - seen)}, which no tool returned for this message. Read it first or leave it out."
+        return f"You cited {sorted(cited - seen)}, which no tool returned. Read it first or leave it out."
     if not cited and not (broad and text):
         return "Cite the trials you used, like [NCT01234567], or call decline."
     if len(text.split()) > LONGEST:
@@ -90,89 +180,95 @@ def problem(text: str, seen: set[str], broad: bool) -> str | None:
     return None
 
 
-def run(call, desk, question: str, history: list[dict], view: View | None):
-    """Yield one event for each step, then one final event with the search to show and the written answer."""
-    listed = desk.find(view)["studies"][:10] if view else []
-    messages = [{"role": "system", "content": SYSTEM.format(
-        today=date.today().isoformat(), current=json.dumps(view.to_dict()) if view else "none",
-        listed=json.dumps([{"number": i, "nct_id": s["nct_id"], "title": s["title"]} for i, s in enumerate(listed, 1)]))}]
+def check(ctx: RunContext[Turn], output: object) -> GuardrailResult:
+    """Send a bad answer back. On the last step a long answer is kept, and an answer without support is dropped."""
+    if isinstance(output, Declined):
+        return GuardrailResult.allow()
+    turn, text = ctx.deps, str(output).replace("**", "").strip()
+    wrong = problem(text, turn.seen, bool(turn.shown) and turn.shown[1] > BROAD and not turn.opened)
+    if not wrong:
+        return GuardrailResult.replace(text)
+    if ctx.usage.requests < STEPS:
+        return GuardrailResult.retry(RETRY.format(wrong=wrong, question=turn.question))
+    cited = set(NCT.findall(text))
+    return GuardrailResult.replace(text if cited and cited <= turn.seen else "")
+
+
+def build(model) -> Agent:
+    return Agent(model, deps_type=Turn, instructions=instructions, retries=STEPS,
+                 output_type=[str, ToolOutput(decline, name="decline", description="End without an answer.")],
+                 tools=[Tool(search_trials, sequential=True), Tool(read_trial, sequential=True)],
+                 capabilities=[OutputGuardrail(guard=check), WrapUpAtLimits(prompt=LAST, timeout_margin=RESERVE),
+                               CompactionThreshold(tokens=MEMORY), ClearToolResults(keep_turns=2)])
+
+
+def remembered(history: list[dict]) -> list[ModelMessage]:
+    """Plain questions and answers from the page, for when the stored conversation has expired."""
+    messages = []
     for turn in history:
-        messages.append({"role": "user", "content": turn["question"]})
-        if turn["answer"]:
-            messages.append({"role": "assistant", "content": turn["answer"]})
-    messages.append({"role": "user", "content": question})
-    seen, shown, opened, failed, text, stop = set(), None, {}, None, None, time.monotonic() + SECONDS
+        messages.append(ModelRequest(parts=[UserPromptPart(turn["question"])]))
+        messages.append(ModelResponse(parts=[TextPart(turn["answer"] or "No answer.")]))
+    return messages
 
-    def search(arguments: dict):
-        nonlocal shown
-        wanted = parse_view(arguments)
-        label = describe(wanted)
-        yield {"doing": f"Searching: {label}"}
-        found = desk.find(wanted)
-        if found["total"] or shown is None or not shown[1]:
-            shown = (wanted, found["total"])
-        records = found["studies"][:SHOWN]
-        seen.update(s["nct_id"] for s in records)
-        yield {"done": label, "total": found["total"]}
-        result = {"total": found["total"], "trials": [for_answer(s, wanted.plan.country) for s in records]}
-        if found["total"] > BROAD:
-            result["breakdown"] = breakdown(desk.cover(wanted))
-        return result
 
-    def read(arguments: dict):
-        nct_id = str(arguments.get("nct_id"))
-        if not NCT.fullmatch(nct_id):
-            raise PlanError("nct_id must look like NCT01234567")
-        yield {"doing": f"Reading {nct_id}"}
-        record = desk.detail(nct_id)
-        seen.add(nct_id)
-        opened[nct_id] = record["status"]
-        yield {"done": f"Read {nct_id}"}
-        return for_reading(record)
+def returned(messages: list[ModelMessage]) -> set[str]:
+    """The trials that the tools returned in earlier turns."""
+    return {n for m in messages for p in m.parts if isinstance(p, ToolReturnPart) for n in NCT.findall(p.model_response_str())}
 
-    for step in range(STEPS):
-        last = step == STEPS - 1 or time.monotonic() > stop
-        if last:
-            messages.append({"role": "user", "content": "Answer now from what the tools returned. Do not call a tool."})
-        reply = call(messages, TOOLS, last)
-        calls = (reply.get("tool_calls") or [])[:CALLS]
-        if calls and not last:
-            messages.append({"role": "assistant", "content": reply.get("content") or "", "tool_calls": calls})
-            for one in calls:
-                name = one["function"]["name"]
-                try:
-                    arguments = json.loads(one["function"].get("arguments") or "{}")
-                    if not isinstance(arguments, dict):
-                        raise PlanError("the arguments must be a JSON object")
-                    if name == "decline":
-                        yield {"outcome": "refused", "message": DECLINED.get(arguments.get("reason"), DECLINED["not_in_records"])}
-                        return
-                    if name not in ("search_trials", "read_trial"):
-                        raise PlanError(f"there is no tool called {name}")
-                    result = yield from (search if name == "search_trials" else read)(arguments)
-                except (PlanError, json.JSONDecodeError) as error:
-                    result = {"error": f"{error}. Correct the call and try again."}
-                except RegistryError as error:
-                    failed, result = error, {"error": "The registry did not answer. Try once more."}
-                messages.append({"role": "tool", "tool_call_id": one.get("id"), "content": json.dumps(result)})
-            continue
-        text = (reply.get("content") or "").replace("**", "").strip()
-        wrong = problem(text, seen, bool(shown) and shown[1] > BROAD and not opened)
-        if not wrong:
-            break
-        if last and seen and not set(NCT.findall(text)) - seen and NCT.search(text):
-            break
-        text = None
-        if last or (shown and not shown[1] and not seen):
-            break
-        messages += [{"role": "assistant", "content": reply.get("content") or ""}, {"role": "user", "content": RETRY.format(wrong=wrong, question=question)}]
 
-    if shown is None and not opened:
-        if failed:
-            raise failed
-        yield {"outcome": "refused", "message": DECLINED["not_in_records"]}
-        return
-    final = desk.search(shown[0]) if shown else {"outcome": "answered"}
-    if not shown and len(opened) == 1:
-        final["nct_id"], final["status"] = next(iter(opened.items()))
-    yield final | {"text": text}
+class Conversations:
+    """Runs the agent and keeps each conversation in memory only. Every answer gets its own id, so going back in the browser
+    and asking something else continues from that point."""
+
+    def __init__(self, model):
+        self.agent, self.writer = build(model), Agent(model)
+        self.store = SqliteConversationStore(connection=sqlite3.connect(":memory:", check_same_thread=False))
+        self.kept, self.loop = OrderedDict(), asyncio.new_event_loop()
+        threading.Thread(target=self.loop.run_forever, daemon=True).start()
+
+    def write(self, prompt: str) -> str:
+        """One answer without tools."""
+        return asyncio.run_coroutine_threadsafe(self.writer.run(prompt), self.loop).result().output
+
+    def ask(self, desk, question: str, history: list[dict], view: View | None, session: str | None):
+        """Yield one event for each step, then one final event with the search to show and the written answer."""
+        events = queue.Queue()
+        turn = Turn(desk, question, view, events.put, set(), desk.find(view)["studies"][:10] if view else [])
+        running = asyncio.run_coroutine_threadsafe(self._run(turn, history, session), self.loop)
+        running.add_done_callback(lambda _: events.put(None))
+        try:
+            while event := events.get():
+                yield event
+            output, session = running.result()
+        finally:
+            running.cancel()  # the visitor may have left
+        if isinstance(output, Declined):
+            yield {"outcome": "refused", "message": DECLINED[output.reason], "session": session}
+            return
+        if not output and not turn.shown and not turn.opened:
+            if turn.failed:
+                raise turn.failed
+            yield {"outcome": "refused", "message": DECLINED["not_in_records"], "session": session}
+            return
+        final = desk.search(turn.shown[0]) if turn.shown else {"outcome": "answered"}
+        if not turn.shown and len(turn.opened) == 1:
+            final["nct_id"], final["status"] = next(iter(turn.opened.items()))
+        yield final | {"text": output or None, "session": session}
+
+    async def _run(self, turn: Turn, history: list[dict], session: str | None) -> tuple[str | Declined | None, str | None]:
+        stored = await self.store.load(session) if session in self.kept else None
+        messages = stored.messages if stored else remembered(history)
+        turn.seen = returned(messages)
+        try:
+            result = await self.agent.run(turn.question, deps=turn, message_history=messages, conversation_id=secrets.token_urlsafe(16),
+                                          usage_limits=UsageLimits(request_limit=STEPS), timeout=SECONDS)
+        except (UsageLimitExceeded, UnexpectedModelBehavior, RunTimedOut):
+            return None, session
+        await self._keep(result.conversation)
+        return result.output, result.conversation.conversation_id
+
+    async def _keep(self, conversation) -> None:
+        await self.store.save(conversation)
+        self.kept[conversation.conversation_id] = time.monotonic()
+        while len(self.kept) > KEPT or time.monotonic() - next(iter(self.kept.values())) > KEEP_SECONDS:
+            await self.store.delete(self.kept.popitem(last=False)[0])

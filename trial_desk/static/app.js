@@ -3,12 +3,12 @@ const PHASES = { EARLY_PHASE1: "Early phase 1", PHASE1: "Phase 1", PHASE2: "Phas
 const STATUS = { RECRUITING: "Recruiting", NOT_YET_RECRUITING: "Not yet recruiting", ACTIVE_NOT_RECRUITING: "Running, closed to new people", COMPLETED: "Completed", ENROLLING_BY_INVITATION: "By invitation", TERMINATED: "Stopped early", WITHDRAWN: "Withdrawn", SUSPENDED: "Paused" };
 const KINDS = { DRUG: "Drug", BIOLOGICAL: "Biological", DEVICE: "Device", PROCEDURE: "Procedure", BEHAVIORAL: "Behavioural", GENETIC: "Genetic", DIETARY_SUPPLEMENT: "Supplement", RADIATION: "Radiation", DIAGNOSTIC_TEST: "Diagnostic test" };
 const EXAMPLES = ["Cystic fibrosis trials near Lyon for a 12-year-old", "Phase 3 breast cancer trials in Spain", "Type 1 diabetes device trials near Boston", "Recruiting migraine trials near London"];
-const state = { view: null, data: null, history: [], busy: false, shown: 20, pins: [], last: null, panel: null, request: 0, restoring: false };
+const state = { view: null, data: null, history: [], session: null, busy: false, shown: 20, pins: [], last: null, panel: null, request: 0, restoring: false };
 const saved = new Map();
 let focusAfterBack = null;
 
 function snapshot() {
-  return { view: state.view, data: state.data, history: state.history, last: state.last, shown: state.shown, thread: $("#thread").innerHTML };
+  return { view: state.view, data: state.data, history: state.history.slice(), session: state.session, last: state.last, shown: state.shown, thread: $("#thread").innerHTML };
 }
 function remember(mode = "push", panel = null) {
   if (state.restoring) return;
@@ -26,7 +26,7 @@ function rebind() {
 }
 function restore(value) {
   state.restoring = true;
-  state.view = value.view; state.data = value.data; state.history = value.history || []; state.last = value.last || null; state.shown = value.shown || 20;
+  state.view = value.view; state.data = value.data; state.history = (value.history || []).slice(); state.session = value.session || null; state.last = value.last || null; state.shown = value.shown || 20;
   $("#thread").innerHTML = value.thread || ""; rebind(); closePanel(false);
   if (state.data) { document.body.classList.remove("start"); filters(); list(); draw(); $("#cover").replaceChildren(); state.cover = state.data.total > 30 ? cover(state.data) : null; }
   else { document.body.classList.add("start"); $("#filters").replaceChildren(); $("#cover").replaceChildren(); $("#results").replaceChildren(); }
@@ -84,10 +84,11 @@ async function ask(text) {
   $("#thread").append(turn); turn.scrollIntoView({ block: "start" });
   const finish = (...nodes) => body.replaceChildren(...(steps.children.length ? [steps] : []), ...nodes);
   try {
-    const data = await stream("api/ask", { question: text, history: state.history.slice(-4), view: state.view }, e => {
+    const data = await stream("api/ask", { question: text, history: state.history.slice(-4), view: state.view, session: state.session }, e => {
       if (e.doing) wait.textContent = e.doing;
       if (e.done) { steps.append(el("li", {}, e.total == null ? e.done : `${e.done}: ${e.total.toLocaleString("en-GB")} ${e.total === 1 ? "trial" : "trials"}`)); wait.textContent = "Checking the results"; }
     });
+    state.session = data.session || null;
     state.history.push({ question: text, answer: (data.text || data.message || "").slice(0, 900) });
     if (data.outcome === "refused") finish(el("p", {}, data.message));
     else {

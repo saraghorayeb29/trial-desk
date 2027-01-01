@@ -1,12 +1,13 @@
 """Browser tests for the page. The registry and model are deterministic fakes."""
 from http.server import ThreadingHTTPServer
-import json
 import os
 import re
 import threading
 import time
 
 import pytest
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.models.function import FunctionModel
 
 from trial_desk.registry import RegistryError
 from trial_desk.web import Desk, Limits, Unavailable, make_handler
@@ -37,26 +38,18 @@ def detail(nct_id):
             "sites": [{"facility": "Hospital", "city": "Lyon", "country": "France", "status": "RECRUITING", "geoPoint": None}]}
 
 
-class Model:
-    def __init__(self):
-        self.calls = 0
-
-    def __call__(self, messages, tools=None, last=False):
-        self.calls += 1
-        text = messages[-1]["content"]
-        if not tools:
-            ids = re.findall(r"NCT\d{8}", text)
-            return {"content": f"You would visit the clinic [{ids[-1]}]."}
-        if messages[-1]["role"] == "tool":
-            ids = re.findall(r"NCT\d{8}", text)
-            return {"content": f"One trial tests a drug [{ids[0]}]."} if ids else {"content": "No trial."}
-        if "busy" in text:
-            raise Unavailable("The free model is busy. Try again in a minute.")
-        if "best" in text:
-            name, args = "decline", {"reason": "medical_advice"}
-        else:
-            name, args = "search_trials", {"condition": text.split()[-1]}
-        return {"tool_calls": [{"id": "1", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}
+def reply(messages, info):
+    last = messages[-1].parts[-1]
+    if not info.function_tools:
+        return ModelResponse(parts=[TextPart(f"You would visit the clinic [{re.findall(r'NCT[0-9]{8}', last.content)[-1]}].")])
+    if isinstance(last, ToolReturnPart):
+        ids = re.findall(r"NCT\d{8}", last.model_response_str())
+        return ModelResponse(parts=[TextPart(f"One trial tests a drug [{ids[0]}]." if ids else "No trial.")])
+    if "busy" in last.content:
+        raise Unavailable("The free model is busy. Try again in a minute.")
+    if "best" in last.content:
+        return ModelResponse(parts=[ToolCallPart("decline", {"reason": "medical_advice"})])
+    return ModelResponse(parts=[ToolCallPart("search_trials", {"condition": last.content.split()[-1]})])
 
 
 @pytest.fixture(scope="module")
@@ -69,9 +62,8 @@ def browser():
 
 @pytest.fixture
 def page(browser):
-    model = Model()
     survey = lambda *a: {"total": 500, "read": 500, "conditions": [], "kinds": [("DRUG", 300), ("DEVICE", 100)], "phases": [("PHASE2", 90), ("PHASE3", 80)]}
-    desk = Desk(model, explore, lambda *a: (45.7, 4.8, "France"), detail, survey, lambda *a: 1)
+    desk = Desk(FunctionModel(reply), explore, lambda *a: (45.7, 4.8, "France"), detail, survey, lambda *a: 1)
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(desk, Limits(per_minute=1000)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     context = browser.new_context(viewport={"width": 1280, "height": 800})
@@ -203,3 +195,13 @@ def test_removing_only_filter_gives_plain_message(page):
     page.locator("#filters .f", has_text="Condition").get_by_label("Remove").click()
     expect(page.locator("#results [role=alert]")).to_contain_text("Add a filter")
     assert "plan" not in page.locator("#results [role=alert]").inner_text()
+
+
+def test_a_question_after_going_back_continues_from_that_point(page):
+    sent = []
+    page.on("request", lambda r: sent.append(r.post_data_json) if r.url.endswith("/api/ask") else None)
+    ask(page, "trials asthma"); first = page.evaluate("state.session")
+    follow(page, "actually eczema"); assert page.evaluate("state.session") not in (None, first)
+    page.go_back(); shows(page, "asthma")
+    follow(page, "what about gout")
+    assert sent[-1]["session"] == first and [h["question"] for h in sent[-1]["history"]] == ["trials asthma"]

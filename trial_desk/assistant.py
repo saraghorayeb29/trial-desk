@@ -90,7 +90,7 @@ def parse_view(raw) -> View:
     return View(parse_plan(raw | {"operation": "count"}), **place, within_km=within, age=age, treatment_type=kind, words=words)
 
 
-def write_answer(call, question: str, view: View | None, records: list[dict], one_study: bool = False,
+def write_answer(write, question: str, view: View | None, records: list[dict], one_study: bool = False,
                  shares: dict | None = None) -> str | None:
     """A short answer that cites only the records it was given. None when it cites none of them."""
     shape = ("Up to 6 short lines, each starting with \"- \"." if one_study else
@@ -106,7 +106,7 @@ def write_answer(call, question: str, view: View | None, records: list[dict], on
               "brackets at the end of the sentence. Never use a number as the subject of a sentence.")
     prompt = WRITE.format(shape=shape, naming=naming, breakdown=f"Breakdown of all matching trials: {json.dumps(shares)}\n" if shares else "", question=question.replace("</message>", ""),
                               current=json.dumps(view.to_dict()) if view else "none", records=json.dumps(records))
-    reply = call([{"role": "user", "content": prompt}]).get("content") or ""
+    reply = write(prompt)
     known = {r["nct_id"] for r in records}
     if set(NCT.findall(reply)) - known:
         return None

@@ -1,12 +1,16 @@
 from http.server import ThreadingHTTPServer
-import io
 import json
 import threading
 import urllib.error
 import urllib.parse
 import urllib.request
 
+import httpx2
 import pytest
+from pydantic_ai import Agent
+from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.settings import ToolOrOutput
 
 from trial_desk.assistant import for_answer, parse_view, write_answer
 from trial_desk.plan import Plan, PlanError
@@ -20,15 +24,39 @@ def use(name, **arguments):
     return {"content": None, "tool_calls": [{"id": "1", "type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}]}
 
 
+def chat(messages, info):
+    """What the model was sent, as plain chat messages."""
+    sent = [{"role": "system", "content": info.instructions or ""}]
+    for message in messages:
+        for part in message.parts:
+            if isinstance(part, ToolReturnPart):
+                sent.append({"role": "tool", "content": part.model_response_str()})
+            elif isinstance(part, RetryPromptPart):
+                sent.append({"role": "tool" if part.tool_name else "user", "content": part.model_response()})
+            elif isinstance(part, ToolCallPart):
+                sent.append({"role": "assistant", "content": part.args_as_json_str()})
+            else:
+                sent.append({"role": "user" if isinstance(message, ModelRequest) else "assistant", "content": part.content})
+    return sent
+
+
 def script(*replies):
     """A model that gives these replies in order, and keeps the messages it was sent."""
     left, sent = list(replies), []
 
-    def call(messages, tools=None, last=False):
-        sent.append(json.loads(json.dumps(messages)))
-        return left.pop(0) if left else {"content": "One trial tests a drug [NCT00000001]."}
-    call.sent = sent
-    return call
+    def call(messages, info):
+        sent.append(chat(messages, info))
+        reply = left.pop(0) if left and not (left[0].get("tool_calls") and tools_off(info)) else {"content": "One trial tests a drug [NCT00000001]."}
+        calls = [ToolCallPart(c["function"]["name"], c["function"]["arguments"]) for c in reply.get("tool_calls") or ()]
+        return ModelResponse(parts=calls or [TextPart(reply["content"])])
+    model = FunctionModel(call)
+    model.sent = sent
+    return model
+
+
+def tools_off(info):
+    choice = (info.model_settings or {}).get("tool_choice")
+    return choice == "none" or isinstance(choice, ToolOrOutput)
 
 
 def events(body):
@@ -96,7 +124,7 @@ def test_study_detail_takes_only_a_registry_id(serve):
 
 
 def test_changed_filters_are_validated_and_need_no_model(serve):
-    send = serve(call=never)
+    send = serve(call=FunctionModel(never))
     assert send("/api/search", {"view": ASTHMA})[0] == 200
     for bad in ({"condition": "x] OR AREA[y"}, {}, {"city": "x] OR AREA[y"}, {"city": "Lyon", "age": 200}, {"condition": "asthma", "limit": 5}):
         assert send("/api/search", {"view": bad})[0] == 400
@@ -122,7 +150,7 @@ def test_each_visitor_has_a_limit(serve):
 
 
 def test_an_answer_may_cite_only_the_records_it_was_given():
-    write = lambda reply: write_answer(lambda messages: {"content": reply}, "q", None, [study()])
+    write = lambda reply: write_answer(lambda prompt: reply, "q", None, [study()])
     assert write("It tests a drug [NCT00000001].") == "It tests a drug [NCT00000001]."
     assert write("It tests a drug [NCT00000002].") is None and write("It tests a drug.") is None
 
@@ -176,7 +204,7 @@ def test_a_broad_search_offers_only_conditions_inside_it():
     counts = {"total": 500, "read": 500, "kinds": [("DRUG", 9)], "phases": [],
               "conditions": [("Crohn Disease", 200), ("Colitis, Ulcerative", 190), ("Psoriasis", 60)]}
     prompts = []
-    desk = Desk(lambda m: prompts.append(m[0]["content"]) or {"content": "Most test drugs. One is [NCT00000001]."}, explore, never, never, lambda *a: counts, count)
+    desk = Desk(FunctionModel(lambda messages, info: prompts.append(chat(messages, info)[-1]["content"]) or ModelResponse(parts=[TextPart("Most test drugs. One is [NCT00000001].")])), explore, never, never, lambda *a: counts, count)
     cover = desk.cover(parse_view({"condition": "ibd"}))
     assert cover["ask"] == "condition" and [o["label"] for o in cover["options"]] == ["Crohn Disease", "Ulcerative Colitis"]
     assert desk.answer("ibd trials", {"condition": "ibd"}, None)["text"] and "Breakdown of all matching trials" in prompts[0]
@@ -189,25 +217,32 @@ def test_a_city_is_found_from_study_sites():
 
 def test_model_falls_back_and_stops_at_the_daily_limit(monkeypatch):
     monkeypatch.setenv("TRIAL_DESK_OPENROUTER_KEY", "test")
-    monkeypatch.setenv("TRIAL_DESK_MODELS", "first:free,second:free")
+    monkeypatch.setenv("TRIAL_DESK_MODELS", "a/first:free,b/second:free")
     asked = []
 
-    def urlopen(request, timeout):
-        model = json.loads(request.data)["model"]
-        asked.append(model)
-        if model == "first:free":
-            raise urllib.error.HTTPError(request.full_url, 429, "busy", {}, None)
-        return io.BytesIO(b'{"choices": [{"message": {"content": "{}"}}]}')
-    call = openrouter(Limits(per_day=3), urlopen)
-    assert call([])["content"] == "{}" and asked == ["first:free", "second:free"]
+    def answer(request):
+        asked.append(json.loads(request.content)["model"])
+        if asked[-1] == "a/first:free":
+            return httpx2.Response(429, json={"error": {"message": "busy", "code": 429}})
+        return httpx2.Response(200, json={"id": "1", "object": "chat.completion", "created": 1, "model": asked[-1], "provider": "x", "choices": [
+            {"index": 0, "finish_reason": "stop", "native_finish_reason": "stop", "message": {"role": "assistant", "content": "{}"}}]})
+    model = openrouter(Limits(per_day=3), httpx2.AsyncClient(transport=httpx2.MockTransport(answer)))
+    assert Desk(model).write("q") == "{}" and asked == ["a/first:free", "b/second:free"]
     with pytest.raises(Unavailable, match="limit for today"):
-        call([])
+        Desk(model).write("q")
+
+
+def test_every_model_busy_is_a_plain_message(monkeypatch):
+    monkeypatch.setenv("TRIAL_DESK_OPENROUTER_KEY", "test")
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda request: httpx2.Response(429, json={"error": {"message": "busy", "code": 429}})))
+    with pytest.raises(Unavailable, match="busy"):
+        Desk(openrouter(Limits(), client)).write("q")
 
 
 def test_model_needs_a_key(monkeypatch):
     monkeypatch.delenv("TRIAL_DESK_OPENROUTER_KEY", raising=False)
     with pytest.raises(Unavailable, match="No model"):
-        openrouter(Limits())([])
+        Desk(openrouter(Limits())).write("q")
 
 
 def test_study_detail_survives_an_almost_empty_record():
@@ -281,7 +316,13 @@ def test_the_agent_can_decline_and_makes_no_registry_call(serve):
 def test_the_loop_ends(serve):
     model = script(*[use("search_trials", **ASTHMA)] * 20)
     final = events(serve(call=model)("/api/ask", {"question": "asthma trials"})[1])[-1]
-    assert len(model.sent) == 7 and final["total"] == 41 and final["text"] is None
+    assert len(model.sent) == 7 and final["total"] == 41 and final["text"] == "One trial tests a drug [NCT00000001]."
+
+
+def test_a_model_that_never_stops_searching_still_shows_the_search(serve):
+    stubborn = FunctionModel(lambda messages, info: ModelResponse(parts=[ToolCallPart("search_trials", ASTHMA)]))
+    final = events(serve(call=stubborn)("/api/ask", {"question": "asthma trials"})[1])[-1]
+    assert final["total"] == 41 and final["text"] is None
 
 
 def test_registry_failure_shows_no_result(serve):
@@ -318,3 +359,42 @@ def test_a_narrow_answer_still_needs_a_citation_and_the_check_is_kept_private(se
     sent_back = model.sent[2][-1]["content"]
     assert "Cite the trials" in sent_back and "did not see" in sent_back and "asthma trials" in sent_back
     assert final["text"] == "One trial tests a drug [NCT00000001]."
+
+
+def test_a_follow_up_remembers_what_the_tools_returned(serve):
+    model = script(use("read_trial", nct_id="NCT00000001"), {"content": "It tests a drug [NCT00000001]."}, {"content": "You must be 6 or older [NCT00000001]."})
+    send = serve(call=model)
+    first = events(send("/api/ask", {"question": "tell me about NCT00000001"})[1])[-1]
+    second = events(send("/api/ask", {"question": "how old must I be?", "session": first["session"]})[1])
+    assert second[-1]["text"] == "You must be 6 or older [NCT00000001]." and len(second) == 1
+    assert any(m["role"] == "tool" and "COMPLETED" in m["content"] for m in model.sent[2])
+
+
+def test_going_back_continues_from_the_earlier_answer(serve):
+    model = script(*[use("search_trials", condition=c) if c else {"content": "One tests a drug [NCT00000001]."} for c in ("asthma", "", "eczema", "", "gout", "")])
+    send = serve(call=model)
+    ask = lambda question, session=None: events(send("/api/ask", {"question": question, "session": session})[1])[-1]["session"]
+    first = ask("asthma trials")
+    assert ask("now eczema", first) != first
+    ask("now gout", first)
+    sent = json.dumps(model.sent[4])
+    assert "asthma trials" in sent and "eczema" not in sent
+
+
+def test_an_unknown_session_falls_back_to_the_text_on_the_page(serve):
+    model = script(use("search_trials", **ASTHMA))
+    history = [{"question": "asthma trials", "answer": "Many test drugs."}]
+    final = events(serve(call=model)("/api/ask", {"question": "only recruiting", "session": "gone", "history": history})[1])[-1]
+    assert final["text"] and [m["content"] for m in model.sent[0][1:]] == ["asthma trials", "Many test drugs.", "only recruiting"]
+
+
+def test_old_conversations_are_deleted(monkeypatch):
+    monkeypatch.setattr("trial_desk.agent.KEPT", 2)
+    desk = Desk(script(*[use("search_trials", **ASTHMA), {"content": "One tests a drug [NCT00000001]."}] * 3), found, None, None, nothing, never)
+    ids = [list(desk.ask("asthma trials", [], None))[-1]["session"] for _ in range(3)]
+    assert list(desk.talk.kept) == ids[1:]
+
+
+def test_a_value_where_a_list_belongs_is_accepted(serve):
+    final = events(serve(call=script(use("search_trials", condition="asthma", status="RECRUITING", treatment_type=["DRUG"])))("/api/ask", {"question": "asthma trials"})[1])[-1]
+    assert final["view"] == {"condition": "asthma", "status": ["RECRUITING"], "treatment_type": "DRUG"}

@@ -15,6 +15,7 @@ function remember(mode = "push") {  // an open trial is its own step, always the
   if (state.restoring) return;
   const key = state.key = `${Date.now()}-${Math.random()}`, value = snapshot();
   saved.set(key, value); keep("trial-desk:" + key, JSON.stringify(value));
+  if (value.thread) keep("trial-desk-last", key);  // so opening the page again in this tab brings the chat back
   history[(history.state?.panel ? "replace" : mode) + "State"]({ key }, "", address());
   if (state.panel) history.pushState({ key, panel: state.panel }, "", address());
 }
@@ -49,7 +50,7 @@ function restore(value) {
   state.view = value.view || null; state.data = value.data || null; state.history = (value.history || []).slice(); state.session = value.session || null; state.last = value.last || null; state.shown = value.shown || 20;
   $("#thread").innerHTML = value.thread || ""; rebind(); closePanel(false); $("#suggest").replaceChildren();
   if (state.data) { document.body.classList.remove("start"); filters(); list(); draw(); $("#cover").replaceChildren(); state.cover = state.data.total > 30 ? cover(state.data) : null; }
-  else { document.body.classList.add("start"); $("#filters").replaceChildren(); $("#cover").replaceChildren(); $("#results").replaceChildren(); }
+  else { document.body.classList.toggle("start", !value.thread); draw(); $("#filters").replaceChildren(); $("#cover").replaceChildren(); $("#results").replaceChildren(); }
   latest(); state.restoring = false;
 }
 
@@ -324,7 +325,7 @@ function draw() {
   if (!$("#right").offsetWidth) return;  // hidden behind the chat on a phone, and drawn when it is shown
   state.drawn = state.data; map.resize();  // the map starts inside a hidden section, so it has no size until the first result
   state.pins.forEach(p => p.remove()); state.pins = [];
-  const { studies, place } = state.data;
+  const { studies, place } = state.data || { studies: [] };
   $("#legend").textContent = studies.length ? (place ? "Numbers match the list. Dots are other sites" : "Each dot is a study site") : "";
   if (ready) {
     map.getSource("sites").setData({ type: "FeatureCollection", features: studies.flatMap(s => sitesHere(s).map(x => ({ type: "Feature", properties: { id: s.nct_id }, geometry: { type: "Point", coordinates: [x[0], x[1]] } }))) });
@@ -351,15 +352,17 @@ function highlight(id) {
 }
 
 /* Start */
+document.querySelectorAll(".new, .logo").forEach(a => a.onclick = () => sessionStorage.removeItem("trial-desk-last"));
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { if (state.panel) closePanel(true); tab(b.dataset.tab); }); tab("chat");
 narrowScreen.onchange = () => { if (state.data) draw(); };
 document.querySelectorAll(".ask").forEach(f => f.onsubmit = e => { e.preventDefault(); const input = f.querySelector("input"), text = input.value.trim(); if (text.length > 2 && !state.busy) { input.value = ""; ask(text); } });
 $("#examples").append(...EXAMPLES.map(t => el("button", { class: "pill", onclick: () => ask(t) }, t)));
 document.addEventListener("keydown", e => { if (e.key === "Escape" && state.panel) closePanel(true); });
 async function load() {  // the step that the browser is on: kept in this tab, or searched again from the address
-  const at = history.state, kept = at?.key && (saved.get(at.key) || JSON.parse(sessionStorage.getItem("trial-desk:" + at.key) || "null"));
-  state.key = at?.key || null;
-  if (kept) restore(kept);
+  const at = history.state, key = at?.key || (location.hash.length > 1 ? null : sessionStorage.getItem("trial-desk-last"));
+  const kept = key && (saved.get(key) || JSON.parse(sessionStorage.getItem("trial-desk:" + key) || "null"));
+  state.key = key;
+  if (kept) { restore(kept); if (!at?.key) remember("replace"); }
   else {
     restore({ thread: "" });
     if (location.hash.length > 1) try { state.view = JSON.parse(decodeURIComponent(location.hash.slice(1))); document.body.classList.remove("start"); await change({}, false); } catch { restore({ thread: "" }); }

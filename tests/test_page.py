@@ -439,3 +439,45 @@ def test_a_widened_search_without_an_answer_says_so(page):
     ask(page, "progeria near Reykjavik")
     expect(page.locator(".turn")).to_contain_text("the list shows a wider one: progeria.")
     expect(page.locator(".turn .steps li")).to_have_count(2)
+
+
+@pytest.mark.parametrize("question", ["which is best", "busy"])
+def test_a_chat_without_results_survives_a_reload(page, question):
+    ask(page, question)
+    page.reload()
+    expect(page.locator(".turn h2")).to_have_text(question)
+    expect(page.locator("#home")).to_be_hidden()
+    follow(page, "trials asthma"); shows(page, "asthma")
+    page.go_back()
+    expect(page.locator(".turn")).to_have_count(1)
+    expect(page.locator("#home")).to_be_hidden()
+    expect(page.locator(".card")).to_have_count(0)
+    assert page.evaluate("state.pins.length") == 0
+
+
+def test_opening_the_page_again_in_the_same_tab_brings_the_chat_back(page):
+    ask(page, "trials asthma"); follow(page, "search for more trials eczema")
+    session = page.evaluate("state.session")
+    page.goto(page.address + "?v=2")
+    shows(page, "eczema")
+    expect(page.locator(".turn")).to_have_count(2)
+    assert page.evaluate("state.session") == session
+    follow(page, "now cancer"); shows(page, "cancer")
+
+
+def test_opening_the_page_again_while_an_answer_is_written_keeps_the_chat(page):
+    ask(page, "trials asthma")
+    page.locator(".follow input").fill("slow more trials"); page.locator(".follow input").press("Enter")
+    expect(page.locator(".turn .wait")).to_have_count(1)
+    page.goto(page.address + "?v=2")
+    shows(page, "asthma"); expect(page.locator(".turn")).to_have_count(1)
+
+
+@pytest.mark.parametrize("link", [".new", ".logo"])
+def test_new_chat_starts_empty_and_stays_empty(page, link):
+    ask(page, "trials asthma")
+    page.locator(link).click()
+    expect(page.locator("#home")).to_be_visible()
+    page.reload()
+    expect(page.locator("#home")).to_be_visible()
+    expect(page.locator(".turn")).to_have_count(0)

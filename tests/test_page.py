@@ -185,6 +185,8 @@ def test_layout_fits(page, width):
     page.set_viewport_size({"width": width, "height": 740})
     ask(page, "trials cancer")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if width <= 860:
+        page.locator(".turn .see").click()
     page.locator(".card").first.click()
     expect(page.locator("#panel .close")).to_be_in_viewport()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -205,3 +207,53 @@ def test_a_question_after_going_back_continues_from_that_point(page):
     page.go_back(); shows(page, "asthma")
     follow(page, "what about gout")
     assert sent[-1]["session"] == first and [h["question"] for h in sent[-1]["history"]] == ["trials asthma"]
+
+
+@pytest.mark.parametrize("width", [390, 1000, 1440])
+def test_a_long_conversation_scrolls_alone_and_never_moves_the_results(page, width):
+    page.set_viewport_size({"width": width, "height": 760})
+    ask(page, "trials asthma")
+    top = page.evaluate("document.querySelector('.card').getBoundingClientRect().top")
+    for n in range(12):
+        follow(page, f"question {n} about asthma")
+    expect(page.locator(".turn")).to_have_count(13)
+    assert page.evaluate("document.querySelector('.card').getBoundingClientRect().top") == top
+    assert page.evaluate("document.querySelector('#talk').scrollHeight > document.querySelector('#talk').clientHeight")
+    assert page.evaluate("document.documentElement.scrollHeight <= innerHeight")
+    expect(page.locator(".turn h2").last).to_be_in_viewport()
+    expect(page.locator(".follow input")).to_be_in_viewport()
+    if width > 860:
+        expect(page.locator(".card").first).to_be_in_viewport()
+
+
+def test_on_a_phone_the_chat_and_results_take_turns(page):
+    page.set_viewport_size({"width": 390, "height": 760})
+    ask(page, "trials asthma")
+    expect(page.locator(".card").first).not_to_be_visible()
+    page.locator(".turn .see").click()
+    expect(page.locator(".card").first).to_be_visible()
+    expect(page.locator(".follow input")).not_to_be_visible()
+    page.locator("#tabs button", has_text="Chat").click()
+    expect(page.locator(".turn h2")).to_be_visible()
+
+
+def test_a_suggestion_answers_in_the_chat_and_joins_the_conversation(page):
+    ask(page, "trials cancer")
+    page.locator("#suggest input").fill("Lyon")
+    page.locator("#suggest button").click()
+    expect(page.locator(".turn h2").last).to_have_text("Near Lyon")
+    expect(page.locator(".turn").last).to_contain_text("visit the clinic")
+    expect(page.locator(".turn")).to_have_count(2)
+    page.go_back()
+    expect(page.locator(".turn")).to_have_count(1)
+
+
+def test_on_a_phone_nothing_from_the_map_shows_over_the_chat(page):
+    page.set_viewport_size({"width": 390, "height": 760})
+    ask(page, "trials asthma")
+    expect(page.locator("#right")).to_be_hidden()
+    page.locator(".turn .cite").first.click()
+    expect(page.locator("#panel h2")).to_be_visible()
+    page.locator("#panel .close").click()
+    expect(page.locator(".turn h2")).to_be_visible()
+    assert page.locator("header").bounding_box()["height"] < 60

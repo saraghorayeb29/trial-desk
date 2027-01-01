@@ -196,7 +196,8 @@ class Desk:
         return {"total": found["total"], "read": found["read"], "kinds": found["kinds"], "phases": found["phases"], "ask": ask,
                 "options": options if ask == "condition" else []}
 
-    def answer(self, question: str, filters, nct_id) -> dict:
+    def answer(self, question: str, filters, nct_id, history: list[dict] = (), session: str | None = None) -> dict:
+        """A written answer about one trial, or about a search that the visitor chose from a suggestion."""
         view = parse_view(filters) if filters else None
         if nct_id:
             if not NCT.fullmatch(str(nct_id)):
@@ -204,13 +205,13 @@ class Desk:
             record = for_reading(self.detail(nct_id))
             return {"text": write_answer(self.write, question, view, [record], one_study=True), "status": record["status"]}
         found = self.find(view) if view else {"total": 0, "studies": []}
+        records, shares = found["studies"][:SHOWN], None
         if found["total"] > BROAD:
             cover = self.cover(view)
             picked = {s["nct_id"]: s for kind, _ in cover["kinds"] for s in [s for s in found["studies"] if kind in s["treatment_types"]][:2]}
-            records = list(picked.values())[:SHOWN] or found["studies"][:SHOWN]
-            return {"text": write_answer(self.write, question, view, [for_answer(s, view.plan.country) for s in records], shares=breakdown(cover))}
-        studies = found["studies"][:SHOWN]
-        return {"text": write_answer(self.write, question, view, [for_answer(s, view.plan.country) for s in studies]) if studies else None}
+            records, shares = list(picked.values())[:SHOWN] or records, breakdown(cover)
+        text = write_answer(self.write, question, view, [for_answer(s, view.plan.country) for s in records], shares=shares) if records else None
+        return {"text": text, "session": self.talk.note(self, question, history, view, text, session) if text else session}
 
 
 def make_handler(desk: Desk, limits: Limits):
@@ -291,13 +292,14 @@ def make_handler(desk: Desk, limits: Limits):
                 question = " ".join(str(data.get("question", "")).split())
                 if not 3 <= len(question) <= MAX_QUESTION:
                     raise PlanError(f"a question needs 3 to {MAX_QUESTION} characters")
-                if self.path == "/api/answer":
-                    return self.reply_json(200, desk.answer(question, data.get("view"), data.get("nct_id")))
                 history = data.get("history") or []
                 if not isinstance(history, list) or not all(isinstance(h, dict) for h in history):
                     raise PlanError("the history must be a list of questions and answers")
                 history = [{"question": str(h.get("question") or "")[:MAX_QUESTION], "answer": str(h.get("answer") or "")[:900]} for h in history[-4:]]
-                self.stream(desk.ask(question, history, data.get("view"), str(data.get("session") or "")))
+                session = str(data.get("session") or "")
+                if self.path == "/api/answer":
+                    return self.reply_json(200, desk.answer(question, data.get("view"), data.get("nct_id"), history, session))
+                self.stream(desk.ask(question, history, data.get("view"), session))
             except (PlanError, json.JSONDecodeError, UnicodeDecodeError) as error:
                 self.reply_json(400, {"message": f"I could not run that search: {error}."})
             except Unavailable as error:

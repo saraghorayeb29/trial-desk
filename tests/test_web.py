@@ -398,3 +398,22 @@ def test_old_conversations_are_deleted(monkeypatch):
 def test_a_value_where_a_list_belongs_is_accepted(serve):
     final = events(serve(call=script(use("search_trials", condition="asthma", status="RECRUITING", treatment_type=["DRUG"])))("/api/ask", {"question": "asthma trials"})[1])[-1]
     assert final["view"] == {"condition": "asthma", "status": ["RECRUITING"], "treatment_type": "DRUG"}
+
+
+def test_a_chosen_suggestion_is_part_of_the_conversation(serve):
+    model = script({"content": "One tests a drug [NCT00000001]."}, {"content": "It was the drug trial [NCT00000001]."})
+    send = serve(call=model)
+    chosen = json.loads(send("/api/answer", {"question": "Asthma", "view": ASTHMA, "history": [{"question": "lung trials", "answer": "Many."}]})[1])
+    final = events(send("/api/ask", {"question": "which was that?", "view": ASTHMA, "session": chosen["session"]})[1])[-1]
+    assert final["text"] == "It was the drug trial [NCT00000001]."
+    sent = json.dumps(model.sent[-1])
+    assert "lung trials" in sent and "Asthma" in sent and "One tests a drug" in sent
+
+
+def test_conversations_are_forgotten_after_the_time_limit(monkeypatch):
+    import time
+    monkeypatch.setattr("trial_desk.agent.KEEP_SECONDS", -.8)
+    desk = Desk(script(use("search_trials", **ASTHMA)), found, None, None, nothing, never)
+    list(desk.ask("asthma trials", [], None))
+    time.sleep(.6)
+    assert not desk.talk.kept

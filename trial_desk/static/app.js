@@ -13,12 +13,25 @@ function snapshot() {
 function remember(mode = "push", panel = null) {
   if (state.restoring) return;
   const key = `${Date.now()}-${Math.random()}`;
-  const value = snapshot(); saved.set(key, value);
-  try { sessionStorage.setItem("trial-desk:" + key, JSON.stringify(value)); } catch {}
+  const value = snapshot(); saved.set(key, value); keep("trial-desk:" + key, JSON.stringify(value));
   history[mode + "State"]({ key, panel }, "", state.view ? "#" + encodeURIComponent(JSON.stringify(state.view)) : "./");
   state.panel = panel;
 }
+function keep(key, text) {  // a long conversation can fill the storage, so the oldest steps go first
+  const old = Object.keys(sessionStorage).filter(k => k.startsWith("trial-desk:")).sort();
+  for (;;) try { return sessionStorage.setItem(key, text); } catch { if (!old.length) return; sessionStorage.removeItem(old.shift()); }
+}
+function tab(name) {  // on a phone the chat and the results take turns
+  document.body.dataset.tab = name;
+  document.querySelectorAll("#tabs button").forEach(b => b.setAttribute("aria-pressed", b.dataset.tab === name));
+  if (name === "results" && state.data) { map.resize(); draw(); }
+}
+const latest = () => document.querySelector(".turn:last-child")?.scrollIntoView({ block: "start" });
+function see(data) {
+  return data.studies?.length ? el("button", { class: "see", onclick: () => tab("results") }, `See ${data.total.toLocaleString("en-GB")} ${data.total === 1 ? "trial" : "trials"}`) : null;
+}
 function rebind() {
+  document.querySelectorAll(".turn .see").forEach(button => button.onclick = () => tab("results"));
   document.querySelectorAll(".turn .cite").forEach(button => {
     const id = button.dataset.id;
     button.onclick = () => open(id); button.onmouseenter = () => highlight(id); button.onmouseleave = () => highlight();
@@ -27,10 +40,10 @@ function rebind() {
 function restore(value) {
   state.restoring = true;
   state.view = value.view; state.data = value.data; state.history = (value.history || []).slice(); state.session = value.session || null; state.last = value.last || null; state.shown = value.shown || 20;
-  $("#thread").innerHTML = value.thread || ""; rebind(); closePanel(false);
+  $("#thread").innerHTML = value.thread || ""; rebind(); closePanel(false); $("#suggest").replaceChildren();
   if (state.data) { document.body.classList.remove("start"); filters(); list(); draw(); $("#cover").replaceChildren(); state.cover = state.data.total > 30 ? cover(state.data) : null; }
   else { document.body.classList.add("start"); $("#filters").replaceChildren(); $("#cover").replaceChildren(); $("#results").replaceChildren(); }
-  state.restoring = false;
+  latest(); state.restoring = false;
 }
 
 function el(tag, attrs = {}, ...kids) {
@@ -75,14 +88,13 @@ async function stream(path, body, each) {  // the server sends one event for eac
 }
 async function ask(text) {
   if (state.busy) return;
-  if (state.last === text + JSON.stringify(state.view)) { closePanel(); return [...document.querySelectorAll(".turn")].at(-1).scrollIntoView({ block: "start" }); }  // already answered
+  if (state.last === text + JSON.stringify(state.view)) { closePanel(); tab("chat"); return latest(); }  // already answered
   state.busy = true; document.querySelectorAll(".ask button").forEach(b => b.disabled = true);
-  document.body.classList.remove("start"); map.resize(); closePanel();
-  document.querySelectorAll(".turn").forEach(t => t.classList.add("old"));
+  document.body.classList.remove("start"); map.resize(); closePanel(); tab("chat"); $("#suggest").replaceChildren();
   const steps = el("ul", { class: "steps" }), wait = el("p", { class: "wait" }, "Reading your question"), body = el("div", {}, steps, wait);
   const turn = el("article", { class: "turn" }, el("h2", {}, text), body);
-  $("#thread").append(turn); turn.scrollIntoView({ block: "start" });
-  const finish = (...nodes) => body.replaceChildren(...(steps.children.length ? [steps] : []), ...nodes);
+  $("#thread").append(turn); latest();
+  const finish = (...nodes) => { body.replaceChildren(...(steps.children.length ? [steps] : []), ...nodes.filter(Boolean)); latest(); };
   try {
     const data = await stream("api/ask", { question: text, history: state.history.slice(-4), view: state.view, session: state.session }, e => {
       if (e.doing) wait.textContent = e.doing;
@@ -95,7 +107,7 @@ async function ask(text) {
       if (data.studies) show(data, false);
       if (data.nct_id) highlight(data.nct_id);
       state.last = text + JSON.stringify(state.view);
-      finish(...(data.text ? written(data, data.nct_id) : [el("p", { class: data.studies?.length ? "small" : "" }, data.studies && !data.studies.length ? "No trial matches all of that." : "No written answer this time. The trials are in the list.")]));
+      finish(...(data.text ? written(data, data.nct_id) : [el("p", { class: data.studies?.length ? "small" : "" }, data.studies && !data.studies.length ? "No trial matches all of that." : "No written answer this time. The trials are in the list.")]), see(data));
     }
     remember();
   } catch (e) { finish(el("p", {}, e.message)); remember(); }
@@ -126,16 +138,17 @@ function prose(text) {
 async function narrow(label, patch) {  // a choice under a broad search: no model is needed to read it
   if (state.busy) return;
   state.busy = true; document.querySelectorAll(".ask button").forEach(b => b.disabled = true);
-  const before = state.data;
-  await change(patch);
-  if (state.data !== before) {
-    document.querySelectorAll(".turn").forEach(t => t.classList.add("old"));
-    const body = el("div", {}, el("p", { class: "wait" }, "Reading the trials")), view = state.view;
-    const turn = el("article", { class: "turn" }, el("h2", {}, label), body);
-    $("#thread").append(turn); turn.scrollIntoView({ block: "start" }); const said = { question: label, answer: "" }; state.history.push(said);
-    if (!state.data.studies.length) body.replaceChildren(el("p", {}, "No trial matches all of that."));
-    else Promise.resolve(state.cover).then(() => post("api/answer", { question: label, view })).then(a => { said.answer = (a.text || "").slice(0, 900); body.replaceChildren(...written(a)); }, e => body.replaceChildren(el("p", { class: "small" }, `No written answer: ${e.message}`)));
-  }
+  const before = state.data, body = el("div", {}, el("p", { class: "wait" }, "Reading the trials"));
+  $("#suggest").replaceChildren(); $("#thread").append(el("article", { class: "turn" }, el("h2", {}, label), body)); latest();
+  await change(patch, false);
+  if (state.data === before) body.replaceChildren(el("p", {}, "That search did not run. Try again."));
+  else if (!state.data.studies.length) body.replaceChildren(el("p", {}, "No trial matches all of that."));
+  else try {
+    const a = await post("api/answer", { question: label, view: state.view, session: state.session, history: state.history.slice(-4) });
+    state.session = a.session || state.session; state.history.push({ question: label, answer: (a.text || "").slice(0, 900) });
+    body.replaceChildren(...written(a), see(state.data));
+  } catch (e) { body.replaceChildren(el("p", { class: "small" }, `No written answer: ${e.message}`), see(state.data)); }
+  latest(); remember();
   state.busy = false; document.querySelectorAll(".ask button").forEach(b => b.disabled = false);
 }
 
@@ -176,8 +189,8 @@ function filters() {
 function show(data, navigate = true) {
   state.view = data.view; state.data = data; state.shown = 20;
   document.querySelectorAll(".turn .cite").forEach(c => c.textContent = number(c.dataset.id) || c.dataset.id);  // the list changed, so the numbers do too
-  filters(); list(); draw();
-  $("#cover").replaceChildren(); state.cover = data.total > 30 ? cover(data) : null;
+  filters(); list(); draw(); $("#found").scrollTop = 0;
+  $("#suggest").replaceChildren(); $("#cover").replaceChildren(); state.cover = data.total > 30 ? cover(data) : null;
   if (navigate) remember();
 }
 async function cover(data) {  // what a broad search covers, and one question to narrow it
@@ -192,11 +205,11 @@ async function cover(data) {  // what a broad search covers, and one question to
       return el("button", { onclick: () => change(pick(k)), title: `Show only: ${names[k]}` }, el("span", {}, names[k]), el("b", {}, bar), el("em", {}, n.toLocaleString("en-GB")));
     }));
   };
-  const box = $("#cover");
-  if (c.ask === "condition") box.append(el("div", { class: "narrow" }, el("h3", {}, "Which one are you interested in?"), el("div", { class: "options" }, c.options.map(o => el("button", { class: "pill", onclick: () => narrow(o.label, o.view) }, `${o.label} (${o.total.toLocaleString("en-GB")})`)))));
+  const box = $("#cover"), suggest = $("#suggest"); suggest.replaceChildren();
+  if (c.ask === "condition") suggest.append(el("div", { class: "narrow" }, el("h3", {}, "Which one are you interested in?"), el("div", { class: "options" }, c.options.map(o => el("button", { class: "pill", onclick: () => narrow(o.label, o.view) }, `${o.label} (${o.total.toLocaleString("en-GB")})`)))));
   if (c.ask === "place") {
     const input = el("input", { "aria-label": "City", placeholder: "City", maxlength: "60" });
-    box.append(el("form", { class: "narrow", onsubmit: e => { e.preventDefault(); if (input.value.trim()) narrow(`Near ${input.value.trim()}`, { city: input.value.trim(), city_country: null, within_km: 200 }); } }, el("h3", {}, "Where are you?"), el("div", { class: "options" }, input, el("button", { class: "pill" }, "Show the nearest"))));
+    suggest.append(el("form", { class: "narrow", onsubmit: e => { e.preventDefault(); if (input.value.trim()) narrow(`Near ${input.value.trim()}`, { city: input.value.trim(), city_country: null, within_km: 200 }); } }, el("h3", {}, "Where are you?"), el("div", { class: "options" }, input, el("button", { class: "pill" }, "Show the nearest"))));
   }
   const charts = [data.view.treatment_type ? null : bars("What they test", c.kinds, KINDS, k => ({ treatment_type: k })), data.view.phase ? null : bars("Phase", c.phases, PHASES, k => ({ phase: [k] }))].filter(Boolean);
   if (charts.length) box.append(el("div", { class: "charts" }, charts));
@@ -296,6 +309,7 @@ function highlight(id) {
 }
 
 /* Start */
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => tab(b.dataset.tab)); tab("chat");
 document.querySelectorAll(".ask").forEach(f => f.onsubmit = e => { e.preventDefault(); const input = f.querySelector("input"), text = input.value.trim(); if (text.length > 2 && !state.busy) { input.value = ""; ask(text); } });
 $("#examples").append(...EXAMPLES.map(t => el("button", { class: "pill", onclick: () => ask(t) }, t)));
 document.addEventListener("keydown", e => { if (e.key === "Escape" && state.panel) closePanel(true); });

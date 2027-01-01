@@ -12,10 +12,10 @@ import time
 from typing import Annotated, Callable, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field
-from pydantic_ai import Agent, ModelRetry, RunContext, Tool, ToolOutput
+from pydantic_ai import Agent, Conversation, ModelRetry, RunContext, Tool, ToolOutput
 from pydantic_ai.capabilities import CompactionThreshold
 from pydantic_ai.exceptions import RunTimedOut, UnexpectedModelBehavior, UsageLimitExceeded
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.usage import UsageLimits
 from pydantic_ai_harness import ClearToolResults, GuardrailResult, OutputGuardrail, WrapUpAtLimits
 from pydantic_ai_harness.conversation_store import SqliteConversationStore
@@ -121,6 +121,13 @@ def instructions(ctx: RunContext[Turn]) -> str:
                          listed=json.dumps([{"number": i, "nct_id": s["nct_id"], "title": s["title"]} for i, s in enumerate(turn.listed, 1)]))
 
 
+def results(desk, view: View) -> dict:
+    """What the model sees of a search."""
+    found = desk.find(view)
+    result = {"total": found["total"], "trials": [for_answer(s, view.plan.country) for s in found["studies"][:SHOWN]]}
+    return result | ({"breakdown": breakdown(desk.cover(view))} if found["total"] > BROAD else {})
+
+
 def search_trials(ctx: RunContext[Turn], filters: Filters) -> dict:
     """Search the registry. Returns the number of matches and the first trials."""
     turn = ctx.deps
@@ -128,19 +135,16 @@ def search_trials(ctx: RunContext[Turn], filters: Filters) -> dict:
         wanted = parse_view({k: v for k, v in filters.model_dump().items() if v not in (None, "", [])})
         label = describe(wanted)
         turn.emit({"doing": f"Searching: {label}"})
-        found = turn.desk.find(wanted)
-        result = {"total": found["total"], "trials": [for_answer(s, wanted.plan.country) for s in found["studies"][:SHOWN]]}
-        if found["total"] > BROAD:
-            result["breakdown"] = breakdown(turn.desk.cover(wanted))
+        result = results(turn.desk, wanted)
     except PlanError as error:
         raise ModelRetry(f"{error}. Correct the call and try again.") from None
     except RegistryError as error:
         turn.failed = error
         return {"error": "The registry did not answer. Try once more."}
-    if found["total"] or turn.shown is None or not turn.shown[1]:
-        turn.shown = (wanted, found["total"])
+    if result["total"] or turn.shown is None or not turn.shown[1]:
+        turn.shown = (wanted, result["total"])
     turn.seen.update(s["nct_id"] for s in result["trials"])
-    turn.emit({"done": label, "total": found["total"]})
+    turn.emit({"done": label, "total": result["total"]})
     return result
 
 
@@ -255,9 +259,24 @@ class Conversations:
             final["nct_id"], final["status"] = next(iter(turn.opened.items()))
         yield final | {"text": output or None, "session": session}
 
-    async def _run(self, turn: Turn, history: list[dict], session: str | None) -> tuple[str | Declined | None, str | None]:
+    def note(self, desk, question: str, history: list[dict], view: View, text: str, session: str | None) -> str:
+        """Add a search that the user chose from a suggestion, with its answer, to the conversation."""
+        call = ToolCallPart("search_trials", view.to_dict())
+        added = [ModelRequest(parts=[UserPromptPart(question)]), ModelResponse(parts=[call]),
+                 ModelRequest(parts=[ToolReturnPart("search_trials", results(desk, view), call.tool_call_id)]), ModelResponse(parts=[TextPart(text)])]
+
+        async def save() -> str:
+            conversation = Conversation(messages=await self._messages(history, session) + added, conversation_id=secrets.token_urlsafe(16))
+            await self._keep(conversation)
+            return conversation.conversation_id
+        return asyncio.run_coroutine_threadsafe(save(), self.loop).result()
+
+    async def _messages(self, history: list[dict], session: str | None) -> list[ModelMessage]:
         stored = await self.store.load(session) if session in self.kept else None
-        messages = stored.messages if stored else remembered(history)
+        return stored.messages if stored else remembered(history)
+
+    async def _run(self, turn: Turn, history: list[dict], session: str | None) -> tuple[str | Declined | None, str | None]:
+        messages = await self._messages(history, session)
         turn.seen = returned(messages)
         try:
             result = await self.agent.run(turn.question, deps=turn, message_history=messages, conversation_id=secrets.token_urlsafe(16),
@@ -270,5 +289,9 @@ class Conversations:
     async def _keep(self, conversation) -> None:
         await self.store.save(conversation)
         self.kept[conversation.conversation_id] = time.monotonic()
-        while len(self.kept) > KEPT or time.monotonic() - next(iter(self.kept.values())) > KEEP_SECONDS:
+        self.loop.call_later(KEEP_SECONDS + 1, lambda: self.loop.create_task(self._forget()))
+        await self._forget()
+
+    async def _forget(self) -> None:
+        while self.kept and (len(self.kept) > KEPT or time.monotonic() - next(iter(self.kept.values())) > KEEP_SECONDS):
             await self.store.delete(self.kept.popitem(last=False)[0])

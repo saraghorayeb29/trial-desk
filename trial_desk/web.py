@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 
 from .agent import BROAD, run
-from .assistant import NCT, SHOWN, View, for_answer, for_reading, parse_view, write_answer
+from .assistant import NCT, SHOWN, View, breakdown, for_answer, for_reading, parse_view, write_answer
 from .plan import PlanError
 from .registry import RegistryError, explore, locate, matches, study_detail, survey
 
@@ -184,8 +184,7 @@ class Desk:
             cover = self.cover(view)
             picked = {s["nct_id"]: s for kind, _ in cover["kinds"] for s in [s for s in found["studies"] if kind in s["treatment_types"]][:2]}
             records = list(picked.values())[:SHOWN] or found["studies"][:SHOWN]
-            breakdown = {k: cover[k] for k in ("total", "kinds", "phases")} | {"conditions": [[o["label"], o["total"]] for o in cover["options"]]}
-            return {"text": write_answer(self.call, question, view, [for_answer(s, view.plan.country) for s in records], breakdown=breakdown)}
+            return {"text": write_answer(self.call, question, view, [for_answer(s, view.plan.country) for s in records], shares=breakdown(cover))}
         studies = found["studies"][:SHOWN]
         return {"text": write_answer(self.call, question, view, [for_answer(s, view.plan.country) for s in studies]) if studies else None}
 

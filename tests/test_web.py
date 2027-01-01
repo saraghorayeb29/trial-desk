@@ -58,8 +58,8 @@ def serve():
     servers = []
 
     def start(call=None, limits=None, explore=found, locate=lambda city, country: (45.7, 4.8, "France"),
-              detail=lambda nct_id: {"nct_id": nct_id, "status": "COMPLETED", "description": "", "criteria": "", "sites": []}):
-        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Desk(call or script(use("search_trials", **ASTHMA)), explore, locate, detail, survey=nothing, matches=never), limits or Limits()))
+              detail=lambda nct_id: {"nct_id": nct_id, "status": "COMPLETED", "description": "", "criteria": "", "sites": []}, survey=nothing):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Desk(call or script(use("search_trials", **ASTHMA)), explore, locate, detail, survey=survey, matches=never), limits or Limits()))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         servers.append(server)
 
@@ -295,3 +295,26 @@ def test_a_long_answer_is_sent_back_once_and_bold_is_removed(serve):
     model = script(use("search_trials", **ASTHMA), {"content": "word " * 130 + "[NCT00000001]"}, {"content": "**One** tests a drug [NCT00000001]."})
     final = events(serve(call=model)("/api/ask", {"question": "asthma trials"})[1])[-1]
     assert "too long" in model.sent[2][-1]["content"] and final["text"] == "One tests a drug [NCT00000001]."
+
+
+def test_a_partial_breakdown_reaches_the_model_as_shares_and_not_as_totals(serve):
+    partial = lambda *args: {"total": 17150, "read": 5000, "conditions": [], "kinds": [("DRUG", 2050)], "phases": [("PHASE2", 1278)]}
+    model = script(use("search_trials", **ASTHMA))
+    serve(call=model, survey=partial)("/api/ask", {"question": "asthma trials"})
+    given = json.loads(model.sent[1][-1]["content"])["breakdown"]
+    assert given["kinds"] == [["DRUG", "41%"]] and given["phases"] == [["PHASE2", "26%"]] and "5,000 of 17,150" in given["basis"]
+
+
+def test_a_broad_answer_may_describe_the_whole_set_without_a_citation(serve):
+    model = script(use("search_trials", **ASTHMA), {"content": "Many of these trials test a drug."})
+    final = events(serve(call=model)("/api/ask", {"question": "asthma trials"})[1])[-1]
+    assert len(model.sent) == 2 and final["text"] == "Many of these trials test a drug."
+
+
+def test_a_narrow_answer_still_needs_a_citation_and_the_check_is_kept_private(serve):
+    few = lambda *args: found() | {"total": 3}
+    model = script(use("search_trials", **ASTHMA), {"content": "One tests a drug."})
+    final = events(serve(call=model, explore=few)("/api/ask", {"question": "asthma trials"})[1])[-1]
+    sent_back = model.sent[2][-1]["content"]
+    assert "Cite the trials" in sent_back and "did not see" in sent_back and "asthma trials" in sent_back
+    assert final["text"] == "One trial tests a drug [NCT00000001]."

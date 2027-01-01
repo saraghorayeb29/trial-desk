@@ -91,12 +91,12 @@ def parse_view(raw) -> View:
 
 
 def write_answer(call, question: str, view: View | None, records: list[dict], one_study: bool = False,
-                 breakdown: dict | None = None) -> str | None:
+                 shares: dict | None = None) -> str | None:
     """A short answer that cites only the records it was given. None when it cites none of them."""
     shape = ("Up to 6 short lines, each starting with \"- \"." if one_study else
              "2 to 4 short sentences, 80 words at most: what kinds of trials these are and what differs between them. Group similar "
              "trials. Do not describe every one. Mention distance when it is given.")
-    if breakdown:
+    if shares:
         shape = ("The search is broad and the records are only examples. First say in 1 or 2 short sentences what the whole set covers, using "
                  "the breakdown and words such as \"most\" or \"some\", without numbers or a citation. Then give 2 or 3 records as "
                  "examples, in one sentence each. 80 words at most.")
@@ -104,13 +104,20 @@ def write_answer(call, question: str, view: View | None, records: list[dict], on
               "End each line with its number in square brackets, like [NCT01234567]." if one_study else
               "Describe each trial in words, such as \"One trial tests vitamin E in toddlers [NCT01234567].\" Put its number in square "
               "brackets at the end of the sentence. Never use a number as the subject of a sentence.")
-    prompt = WRITE.format(shape=shape, naming=naming, breakdown=f"Breakdown of all matching trials: {json.dumps(breakdown)}\n" if breakdown else "", question=question.replace("</message>", ""),
+    prompt = WRITE.format(shape=shape, naming=naming, breakdown=f"Breakdown of all matching trials: {json.dumps(shares)}\n" if shares else "", question=question.replace("</message>", ""),
                               current=json.dumps(view.to_dict()) if view else "none", records=json.dumps(records))
     reply = call([{"role": "user", "content": prompt}]).get("content") or ""
     known = {r["nct_id"] for r in records}
     if set(NCT.findall(reply)) - known:
         return None
     return reply.strip() if NCT.search(reply) else None
+
+
+def breakdown(cover: dict) -> dict:
+    """What a broad search covers, as shares, because a very broad search is only partly read."""
+    share = lambda counts: [[name, f"{100 * n / max(cover['read'], 1):.0f}%"] for name, n in counts]
+    return {"total": cover["total"], "basis": f"shares of {cover['read']:,} of {cover['total']:,} trials", "kinds": share(cover["kinds"]),
+            "phases": share(cover["phases"]), "conditions": [[o["label"], o["total"]] for o in cover["options"]]}
 
 
 def for_answer(study: dict, country: str | None = None) -> dict:

@@ -3,7 +3,7 @@ from datetime import date
 import json
 import time
 
-from .assistant import NCT, SHOWN, TREATMENT_TYPES, View, for_answer, for_reading, parse_view
+from .assistant import NCT, SHOWN, TREATMENT_TYPES, View, breakdown, for_answer, for_reading, parse_view
 from .plan import PHASES, STATUSES, STUDY_TYPES, PlanError
 from .registry import RegistryError
 from .service import REFUSAL_TEXT
@@ -41,6 +41,9 @@ Today is {today}.
 Current filters: {current}
 Trials on screen: {listed}"""
 
+RETRY = """Automatic check, not a message from the user. The user did not see your draft. {wrong}
+Then write only the answer to the user's message, without mentioning this check or the draft. The message was: {question}"""
+
 TEXT = {"type": "string"}
 FILTERS = {
     "condition": TEXT, "intervention": TEXT | {"description": "a named drug, device or procedure"},
@@ -73,14 +76,14 @@ def describe(view: View) -> str:
     return ", ".join(p for p in parts if p) or "all trials"
 
 
-def problem(text: str, seen: set[str]) -> str | None:
-    """Why an answer cannot be shown: it must cite trials, and only trials that a tool returned for this message."""
+def problem(text: str, seen: set[str], broad: bool) -> str | None:
+    """Why an answer cannot be shown: it may cite only trials that a tool returned, and must cite one unless it sums up a broad search."""
     cited = set(NCT.findall(text))
     if not seen:
         return "You have not looked at any trial. Use search_trials or read_trial first, or call decline."
     if cited - seen:
         return f"You cited {sorted(cited - seen)}, which no tool returned for this message. Read it first or leave it out."
-    if not cited:
+    if not cited and not (broad and text):
         return "Cite the trials you used, like [NCT01234567], or call decline."
     if len(text.split()) > LONGEST:
         return "That is too long. Write it again in 2 to 4 plain sentences, 80 words at most, with no list, heading or bold."
@@ -113,8 +116,7 @@ def run(call, desk, question: str, history: list[dict], view: View | None):
         yield {"done": label, "total": found["total"]}
         result = {"total": found["total"], "trials": [for_answer(s, wanted.plan.country) for s in records]}
         if found["total"] > BROAD:
-            cover = desk.cover(wanted)
-            result["breakdown"] = {k: cover[k] for k in ("kinds", "phases")} | {"conditions": [[o["label"], o["total"]] for o in cover["options"]]}
+            result["breakdown"] = breakdown(desk.cover(wanted))
         return result
 
     def read(arguments: dict):
@@ -155,7 +157,7 @@ def run(call, desk, question: str, history: list[dict], view: View | None):
                 messages.append({"role": "tool", "tool_call_id": one.get("id"), "content": json.dumps(result)})
             continue
         text = (reply.get("content") or "").replace("**", "").strip()
-        wrong = problem(text, seen)
+        wrong = problem(text, seen, bool(shown) and shown[1] > BROAD and not opened)
         if not wrong:
             break
         if last and seen and not set(NCT.findall(text)) - seen and NCT.search(text):
@@ -163,7 +165,7 @@ def run(call, desk, question: str, history: list[dict], view: View | None):
         text = None
         if last or (shown and not shown[1] and not seen):
             break
-        messages += [{"role": "assistant", "content": reply.get("content") or ""}, {"role": "user", "content": wrong}]
+        messages += [{"role": "assistant", "content": reply.get("content") or ""}, {"role": "user", "content": RETRY.format(wrong=wrong, question=question)}]
 
     if shown is None and not opened:
         if failed:

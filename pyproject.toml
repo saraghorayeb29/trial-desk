@@ -5,10 +5,16 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "trial-desk"
 version = "0.1.0"
-description = "Plain-English questions over ClinicalTrials.gov, answered through a validated query plan."
+description = "Natural-language search over ClinicalTrials.gov with grounded tool use, cited answers, and a map UI."
 readme = "README.md"
+license = {text = "MIT"}
 requires-python = ">=3.11"
 dependencies = []
+
+[project.urls]
+Repository = "https://github.com/saraghorayeb29/trial-desk"
+Homepage = "https://saraghorayeb.dev/trial-desk/"
+Issues = "https://github.com/saraghorayeb29/trial-desk/issues"
 
 [project.optional-dependencies]
 web = ["pydantic-ai-harness==1.1.0", "pydantic-ai-slim[openrouter]==2.85.0"]

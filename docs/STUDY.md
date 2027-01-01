@@ -10,7 +10,7 @@ A broad question such as "clinical trials for IBD" matches hundreds of trials. T
 
 The question goes to an agent. It has three tools: search the registry, read one full record, or decline. It sees what each search returns and can search again before it answers, for example when a follow-up names a blood test and not a disease. It stops after at most seven model turns. Code checks each tool call, runs the search, measures the distances and counts the trials. An answer that cites a trial no tool returned is sent back to the agent, and is not shown if it stays wrong. The loop, the answer check, the stop at the step limit and the stored conversations come from Pydantic AI Harness. Conversations are kept only in memory and deleted after an hour. The model can still misread a question or a record, so the steps and filters stay on screen, and every trial links to its official record.
 
-The [results](#results) below test the command line, which uses an earlier prompt. The page is tested with [30 fixed conversations](../evals/conversations/PLAN.md), 89 messages in all. My first agent loop kept the search right on 75, 73 and 77 of them in three runs. The harness version got 78 in its one run so far, which is too few runs to call it better. The written answers have not been scored. The written answers can contain small mistakes, such as saying that a trial compares a drug with a placebo when the record lists none.
+The [results](#results) below test the command line, which uses an earlier prompt. The page is tested with [30 fixed conversations](../evals/conversations/PLAN.md), 89 messages in all. My first agent loop kept the search right on 75, 73 and 77 of them in three runs. The harness version got 78 in its one run so far, which is too few runs to call it better. That run was before a later change that makes the agent search again when a message narrows a long list. The written answers have not been scored. The written answers can contain small mistakes, such as saying that a trial compares a drug with a placebo when the record lists none.
 
 ## Run the web page
 
@@ -139,7 +139,7 @@ Python 3.11 or later. The command line has no runtime dependencies. The page nee
 
 ```
 pip install -e ".[test]"
-pytest -q                               # 124 tests, no network
+pytest -q                               # 125 tests, no network
 trial-desk eval --planner keyword       # the baseline table above
 trial-desk ask "List the top 3 completed trials for malaria"
 trial-desk check-gold                   # 33 live registry calls; add --cases evals/heldout.jsonl for 47 more

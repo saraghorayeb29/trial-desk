@@ -41,6 +41,8 @@ How to work
 - A follow-up continues the current search. Keep the current filters that the user did not change, and pass the complete set each time.
 - A test, marker, symptom or outcome, such as ferritin or fatigue, goes in "words". The condition stays as it is.
 - Use status ["RECRUITING"] when the user wants to find or join a trial, or gives a place or an age. Otherwise leave status out.
+- When the message asks which trials fit something, or narrows the list, search again with that filter. You have seen only the first trials of
+  each search, so do not pick from memory. Answer from memory only about a trial you already read.
 - Read a trial when the user asks about that trial, or when the search results do not hold the detail you need.
 - The page shows your last search that found trials, so make it the one that fits the message.
 - Call decline with "medical_advice" when the user asks which trial or treatment is right, safe or best for a person. Searching by age
@@ -96,6 +98,8 @@ class Turn:
     emit: Callable[[dict], None]
     seen: set[str]  # trials that a tool returned in this conversation
     listed: list[dict] = field(default_factory=list)
+    total: int = 0  # matches of the search on the page
+    nudged: bool = False
     shown: tuple[View, int] | None = None
     opened: dict[str, str] = field(default_factory=dict)
     failed: RegistryError | None = None
@@ -184,12 +188,24 @@ def problem(text: str, seen: set[str], broad: bool) -> str | None:
     return None
 
 
+UNSEARCHED = ("You named trials from memory, but the page lists {total} and you have seen only the first {seen}. If the message asks which trials fit "
+              "something or narrows the list, call search_trials with that filter added to the current ones. If not, give the same answer again.")
+
+
+def from_memory(turn: Turn, text: str) -> bool:
+    """Whether an answer picks trials out of a long list without a search. Two trials read for this message may be a comparison."""
+    cited = set(NCT.findall(text))
+    return not turn.nudged and not turn.shown and turn.total > SHOWN and len(cited) > 1 and not (len(cited) == 2 and cited <= set(turn.opened))
+
+
 def check(ctx: RunContext[Turn], output: object) -> GuardrailResult:
     """Send a bad answer back. On the last step a long answer is kept, and an answer without support is dropped."""
     if isinstance(output, Declined):
         return GuardrailResult.allow()
     turn, text = ctx.deps, str(output).replace("**", "").strip()
     wrong = problem(text, turn.seen, bool(turn.shown) and turn.shown[1] > BROAD and not turn.opened)
+    if not wrong and from_memory(turn, text) and ctx.usage.requests < STEPS - 1:
+        turn.nudged, wrong = True, UNSEARCHED.format(total=turn.total, seen=SHOWN)
     if not wrong:
         return GuardrailResult.replace(text)
     if ctx.usage.requests < STEPS:
@@ -237,7 +253,8 @@ class Conversations:
     def ask(self, desk, question: str, history: list[dict], view: View | None, session: str | None):
         """Yield one event for each step, then one final event with the search to show and the written answer."""
         events = queue.Queue()
-        turn = Turn(desk, question, view, events.put, set(), desk.find(view)["studies"][:10] if view else [])
+        now = desk.find(view) if view else {"studies": [], "total": 0}
+        turn = Turn(desk, question, view, events.put, set(), now["studies"][:10], now["total"])
         running = asyncio.run_coroutine_threadsafe(self._run(turn, history, session), self.loop)
         running.add_done_callback(lambda _: events.put(None))
         try:

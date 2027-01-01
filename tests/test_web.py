@@ -417,3 +417,18 @@ def test_conversations_are_forgotten_after_the_time_limit(monkeypatch):
     list(desk.ask("asthma trials", [], None))
     time.sleep(.6)
     assert not desk.talk.kept
+
+
+def test_picking_trials_from_memory_out_of_a_long_list_asks_for_a_search_once(serve):
+    two = lambda *args: found() | {"studies": [study(), study("NCT00000002")]}
+    picked = {"content": "Two fit [NCT00000001] [NCT00000002]."}
+    model = script(use("search_trials", **ASTHMA), picked, picked, use("search_trials", **ASTHMA, treatment_type="DEVICE"), picked)
+    send = serve(call=model, explore=two)
+    first = events(send("/api/ask", {"question": "asthma trials"})[1])[-1]
+    second = events(send("/api/ask", {"question": "only devices", "session": first["session"], "view": first["view"]})[1])[-1]
+    assert "call search_trials" in model.sent[3][-1]["content"] and second["view"]["treatment_type"] == "DEVICE"
+    model = script(use("search_trials", **ASTHMA), picked, picked, picked)
+    send = serve(call=model, explore=two)
+    first = events(send("/api/ask", {"question": "asthma trials"})[1])[-1]
+    again = events(send("/api/ask", {"question": "say that again", "session": first["session"], "view": first["view"]})[1])[-1]
+    assert again["text"] == picked["content"] and len(model.sent) == 4

@@ -3,28 +3,34 @@ const PHASES = { EARLY_PHASE1: "Early phase 1", PHASE1: "Phase 1", PHASE2: "Phas
 const STATUS = { RECRUITING: "Recruiting", NOT_YET_RECRUITING: "Not yet recruiting", ACTIVE_NOT_RECRUITING: "Running, closed to new people", COMPLETED: "Completed", ENROLLING_BY_INVITATION: "By invitation", TERMINATED: "Stopped early", WITHDRAWN: "Withdrawn", SUSPENDED: "Paused" };
 const KINDS = { DRUG: "Drug", BIOLOGICAL: "Biological", DEVICE: "Device", PROCEDURE: "Procedure", BEHAVIORAL: "Behavioural", GENETIC: "Genetic", DIETARY_SUPPLEMENT: "Supplement", RADIATION: "Radiation", DIAGNOSTIC_TEST: "Diagnostic test" };
 const EXAMPLES = ["Cystic fibrosis trials near Lyon for a 12-year-old", "Phase 3 breast cancer trials in Spain", "Type 1 diabetes device trials near Boston", "Recruiting migraine trials near London"];
-const state = { view: null, data: null, history: [], session: null, busy: false, shown: 20, pins: [], last: null, panel: null, request: 0, restoring: false };
+const state = { view: null, data: null, history: [], session: null, busy: false, shown: 20, pins: [], last: null, panel: null, request: 0, search: 0, key: null, run: null, drawn: null, restoring: false };
 const saved = new Map();
-let focusAfterBack = null;
+const narrowScreen = matchMedia("(max-width:860px)");
 
 function snapshot() {
   return { view: state.view, data: state.data, history: state.history.slice(), session: state.session, last: state.last, shown: state.shown, thread: $("#thread").innerHTML };
 }
-function remember(mode = "push", panel = null) {
+const address = () => state.view ? "#" + encodeURIComponent(JSON.stringify(state.view)) : "./";
+function remember(mode = "push") {  // an open trial is its own step, always the one after its search
   if (state.restoring) return;
-  const key = `${Date.now()}-${Math.random()}`;
-  const value = snapshot(); saved.set(key, value); keep("trial-desk:" + key, JSON.stringify(value));
-  history[mode + "State"]({ key, panel }, "", state.view ? "#" + encodeURIComponent(JSON.stringify(state.view)) : "./");
-  state.panel = panel;
+  const key = state.key = `${Date.now()}-${Math.random()}`, value = snapshot();
+  saved.set(key, value); keep("trial-desk:" + key, JSON.stringify(value));
+  history[(history.state?.panel ? "replace" : mode) + "State"]({ key }, "", address());
+  if (state.panel) history.pushState({ key, panel: state.panel }, "", address());
 }
+function begin() {  // one question at a time; going back stops it
+  state.run = new AbortController(); setBusy(true); return state.run.signal;
+}
+function setBusy(on) { state.busy = on; document.querySelectorAll(".ask button").forEach(b => b.disabled = on); }
 function keep(key, text) {  // a long conversation can fill the storage, so the oldest steps go first
   const old = Object.keys(sessionStorage).filter(k => k.startsWith("trial-desk:")).sort();
   for (;;) try { return sessionStorage.setItem(key, text); } catch { if (!old.length) return; sessionStorage.removeItem(old.shift()); }
 }
 function tab(name) {  // on a phone the chat and the results take turns
-  document.body.dataset.tab = name;
+  const moved = document.body.dataset.tab !== name; document.body.dataset.tab = name;
   document.querySelectorAll("#tabs button").forEach(b => b.setAttribute("aria-pressed", b.dataset.tab === name));
-  if (name === "results" && state.data) { map.resize(); draw(); }
+  if (name === "results" && state.data && state.drawn !== state.data) draw();
+  if (name === "chat" && moved) latest();
 }
 const latest = () => document.querySelector(".turn:last-child")?.scrollIntoView({ block: "start" });
 function see(data) {
@@ -32,6 +38,7 @@ function see(data) {
 }
 function rebind() {
   document.querySelectorAll(".turn .see").forEach(button => button.onclick = () => tab("results"));
+  document.querySelectorAll(".turn .again").forEach(button => button.onclick = () => again(button));
   document.querySelectorAll(".turn .cite").forEach(button => {
     const id = button.dataset.id;
     button.onclick = () => open(id); button.onmouseenter = () => highlight(id); button.onmouseleave = () => highlight();
@@ -39,7 +46,7 @@ function rebind() {
 }
 function restore(value) {
   state.restoring = true;
-  state.view = value.view; state.data = value.data; state.history = (value.history || []).slice(); state.session = value.session || null; state.last = value.last || null; state.shown = value.shown || 20;
+  state.view = value.view || null; state.data = value.data || null; state.history = (value.history || []).slice(); state.session = value.session || null; state.last = value.last || null; state.shown = value.shown || 20;
   $("#thread").innerHTML = value.thread || ""; rebind(); closePanel(false); $("#suggest").replaceChildren();
   if (state.data) { document.body.classList.remove("start"); filters(); list(); draw(); $("#cover").replaceChildren(); state.cover = state.data.total > 30 ? cover(state.data) : null; }
   else { document.body.classList.add("start"); $("#filters").replaceChildren(); $("#cover").replaceChildren(); $("#results").replaceChildren(); }
@@ -52,9 +59,9 @@ function el(tag, attrs = {}, ...kids) {
   node.append(...kids.flat().filter(k => k != null));
   return node;
 }
-async function post(path, body) {
+async function post(path, body, signal) {
   let reply, data;
-  try { reply = await fetch(path, { method: "POST", body: JSON.stringify(body) }); data = await reply.json(); }
+  try { reply = await fetch(path, { method: "POST", body: JSON.stringify(body), signal }); data = await reply.json(); }
   catch { throw new Error("The page could not reach its server. Try again."); }
   if (!reply.ok) throw new Error(data.message);
   return data;
@@ -73,9 +80,9 @@ function where(s) {
 }
 
 /* Conversation */
-async function stream(path, body, each) {  // the server sends one event for each step
+async function stream(path, body, each, signal) {  // the server sends one event for each step
   let reply;
-  try { reply = await fetch(path, { method: "POST", body: JSON.stringify(body) }); } catch { throw new Error("The page could not reach its server. Try again."); }
+  try { reply = await fetch(path, { method: "POST", body: JSON.stringify(body), signal }); } catch { throw new Error("The page could not reach its server. Try again."); }
   if (!reply.ok) throw new Error((await reply.json()).message);
   const reader = reply.body.getReader(), decoder = new TextDecoder(); let rest = "", last;
   for (;;) {
@@ -89,7 +96,7 @@ async function stream(path, body, each) {  // the server sends one event for eac
 async function ask(text) {
   if (state.busy) return;
   if (state.last === text + JSON.stringify(state.view)) { closePanel(); tab("chat"); return latest(); }  // already answered
-  state.busy = true; document.querySelectorAll(".ask button").forEach(b => b.disabled = true);
+  const signal = begin(), tried = [];
   document.body.classList.remove("start"); map.resize(); closePanel(); tab("chat"); $("#suggest").replaceChildren();
   const steps = el("ul", { class: "steps" }), wait = el("p", { class: "wait" }, "Reading your question"), body = el("div", {}, steps, wait);
   const turn = el("article", { class: "turn" }, el("h2", {}, text), body);
@@ -98,8 +105,11 @@ async function ask(text) {
   try {
     const data = await stream("api/ask", { question: text, history: state.history.slice(-4), view: state.view, session: state.session }, e => {
       if (e.doing) wait.textContent = e.doing;
-      if (e.done) { steps.append(el("li", {}, e.total == null ? e.done : `${e.done}: ${e.total.toLocaleString("en-GB")} ${e.total === 1 ? "trial" : "trials"}`)); wait.textContent = "Checking the results"; }
-    });
+      if (e.done && e.total != null) tried.push(e);
+      if (e.done && !steps.lastChild?.textContent.startsWith(e.done + ":")) steps.append(el("li", {}, e.total == null ? e.done : `${e.done}: ${e.total.toLocaleString("en-GB")} ${e.total === 1 ? "trial" : "trials"}`));
+      if (e.done) wait.textContent = "Checking the results";
+    }, signal);
+    if (signal.aborted) return;
     state.session = data.session || null;
     state.history.push({ question: text, answer: (data.text || data.message || "").slice(0, 900) });
     if (data.outcome === "refused") finish(el("p", {}, data.message));
@@ -107,11 +117,18 @@ async function ask(text) {
       if (data.studies) show(data, false);
       if (data.nct_id) highlight(data.nct_id);
       state.last = text + JSON.stringify(state.view);
-      finish(...(data.text ? written(data, data.nct_id) : [el("p", { class: data.studies?.length ? "small" : "" }, data.studies && !data.studies.length ? "No trial matches all of that." : "No written answer this time. The trials are in the list.")]), see(data));
+      finish(...(data.text ? written(data, data.nct_id) : [el("p", { class: data.studies?.length ? "small" : "" }, data.studies && !data.studies.length ? "No trial matches all of that." : data.studies && tried[0]?.total === 0 ? `I did not find a trial for that exact search, so the list shows a wider one: ${tried.at(-1).done}.` : "No written answer this time. The trials are in the list.")]), see(data));
     }
     remember();
-  } catch (e) { finish(el("p", {}, e.message)); remember(); }
-  state.busy = false; document.querySelectorAll(".ask button").forEach(b => b.disabled = false);
+  } catch (e) {
+    if (signal.aborted) return;
+    finish(el("p", {}, e.message), el("button", { class: "pill again", onclick: e => again(e.target) }, "Try again")); remember();
+  }
+  setBusy(false);
+}
+function again(button) {  // ask a failed question once more, in place of the failure
+  if (state.busy) return;
+  const turn = button.closest(".turn"), text = turn.querySelector("h2").textContent; turn.remove(); ask(text);
 }
 function cite(id) {
   const n = number(id);
@@ -127,29 +144,50 @@ function written(a, id, inPanel) {  // the model's text, always labelled; one tr
 function prose(text) {
   const inline = line => line.split(/\[?(NCT\d{8})\]?/).map((part, i) => i % 2 ? cite(part) : part.replace(/^[\],;\s]+$/, " ").replace(/\[$/, ""));
   text = text.replace(/\s*((?:\[NCT\d{8}\][,;\s]*)+)([.,;])/g, "$2 $1").replace(/ +\[NCT/g, "\u00a0[NCT");  // full stop first, and no citation alone on a line
-  const out = [];
-  for (const line of text.split("\n").map(l => l.trim()).filter(Boolean)) {
-    if (/^[-*•] /.test(line)) { if (out.at(-1)?.tagName !== "UL") out.push(el("ul")); out.at(-1).append(el("li", {}, inline(line.slice(2)))); }
-    else out.push(el("p", {}, inline(line)));
+  return blocks(text, inline);
+}
+function blocks(text, inline) {  // paragraphs and nested lists, as the registry and the model write them
+  const out = [], lists = [];
+  for (const line of text.split("\n").filter(l => l.trim())) {
+    const [, space, n, rest] = line.match(/^(\s*)(?:\\?[-*+•]|(\d+)\\?[.)])\s+(.*)$/) || [];
+    if (rest == null) {
+      if (lists.length && /^\s/.test(line)) lists.at(-1).node.lastChild.append(el("br"), ...inline(line.trim()));
+      else { lists.length = 0; out.push(el("p", {}, inline(line.trim()))); }
+      continue;
+    }
+    const tag = n ? "OL" : "UL", depth = space.length;
+    while (lists.length && (lists.at(-1).depth > depth || lists.at(-1).depth === depth && lists.at(-1).node.tagName !== tag)) lists.pop();
+    if (lists.at(-1)?.depth !== depth) {
+      const node = el(tag); lists.length ? lists.at(-1).node.lastChild.append(node) : out.push(node); lists.push({ node, depth });
+    }
+    lists.at(-1).node.append(el("li", n ? { value: n } : {}, inline(rest)));
   }
   return out;
+}
+function record(text) {  // the registry sends Markdown, with a backslash before signs such as > and <
+  const nodes = blocks(text, line => [line.replace(/\\([!-/:-@[-`{-~])/g, "$1")]);
+  nodes.forEach(p => { if (p.tagName === "P" && /^[^.]{1,60}:$|^.{0,25}criteria.{0,3}$/i.test(p.textContent)) p.className = "lead"; });
+  return el("div", { class: "record" }, nodes);
 }
 
 async function narrow(label, patch) {  // a choice under a broad search: no model is needed to read it
   if (state.busy) return;
-  state.busy = true; document.querySelectorAll(".ask button").forEach(b => b.disabled = true);
-  const before = state.data, body = el("div", {}, el("p", { class: "wait" }, "Reading the trials"));
+  const signal = begin(), before = state.data, body = el("div", {}, el("p", { class: "wait" }, "Reading the trials"));
   $("#suggest").replaceChildren(); $("#thread").append(el("article", { class: "turn" }, el("h2", {}, label), body)); latest();
   await change(patch, false);
+  if (signal.aborted) return;
   if (state.data === before) body.replaceChildren(el("p", {}, "That search did not run. Try again."));
   else if (!state.data.studies.length) body.replaceChildren(el("p", {}, "No trial matches all of that."));
   else try {
-    const a = await post("api/answer", { question: label, view: state.view, session: state.session, history: state.history.slice(-4) });
+    const a = await post("api/answer", { question: label, view: state.view, session: state.session, history: state.history.slice(-4) }, signal);
+    if (signal.aborted) return;
     state.session = a.session || state.session; state.history.push({ question: label, answer: (a.text || "").slice(0, 900) });
-    body.replaceChildren(...written(a), see(state.data));
-  } catch (e) { body.replaceChildren(el("p", { class: "small" }, `No written answer: ${e.message}`), see(state.data)); }
-  latest(); remember();
-  state.busy = false; document.querySelectorAll(".ask button").forEach(b => b.disabled = false);
+    body.replaceChildren(...(a.text ? written(a) : [el("p", { class: "small" }, "No written answer this time. The trials are in the list.")]), ...[see(state.data)].filter(Boolean));
+  } catch (e) {
+    if (signal.aborted) return;
+    body.replaceChildren(el("p", { class: "small" }, `No written answer: ${e.message}`), ...[see(state.data)].filter(Boolean));
+  }
+  latest(); remember(); setBusy(false);
 }
 
 /* Filters */
@@ -157,8 +195,9 @@ async function change(patch, navigate = true) {
   const view = { ...state.view, ...patch };
   for (const k of Object.keys(view)) if (view[k] == null || view[k] === "") delete view[k];
   if (!view.city) { delete view.city_country; delete view.within_km; }
-  $("#results").style.opacity = .5;
-  try { show(await post("api/search", { view }), navigate); } catch (e) { filters(); $("#results").prepend(el("p", { class: "count", role: "alert" }, e.message.replace("the plan has no filter, so it would match every study", "Add a filter before searching"))); }
+  const turn = ++state.search; $("#results").style.opacity = .5;
+  try { const data = await post("api/search", { view }); if (turn !== state.search) return; show(data, navigate); }
+  catch (e) { if (turn !== state.search) return; filters(); document.querySelector("#results [role=alert]")?.remove(); $("#results").prepend(el("p", { class: "count", role: "alert" }, e.message.replace("the plan has no filter, so it would match every study", "Add a filter before searching").replace(/^.*: (?:the )?(.+?) ha(?:s|ve) characters .*$/, "Use only letters, numbers and simple punctuation in the $1."))); }
   $("#results").style.opacity = 1;
 }
 function filters() {
@@ -187,7 +226,7 @@ function filters() {
 
 /* Results */
 function show(data, navigate = true) {
-  state.view = data.view; state.data = data; state.shown = 20;
+  state.search++; $("#results").style.opacity = 1; state.view = data.view; state.data = data; state.shown = 20;
   document.querySelectorAll(".turn .cite").forEach(c => c.textContent = number(c.dataset.id) || c.dataset.id);  // the list changed, so the numbers do too
   filters(); list(); draw(); $("#found").scrollTop = 0;
   $("#suggest").replaceChildren(); $("#cover").replaceChildren(); state.cover = data.total > 30 ? cover(data) : null;
@@ -212,8 +251,9 @@ async function cover(data) {  // what a broad search covers, and one question to
     suggest.append(el("form", { class: "narrow", onsubmit: e => { e.preventDefault(); if (input.value.trim()) narrow(`Near ${input.value.trim()}`, { city: input.value.trim(), city_country: null, within_km: 200 }); } }, el("h3", {}, "Where are you?"), el("div", { class: "options" }, input, el("button", { class: "pill" }, "Show the nearest"))));
   }
   const charts = [data.view.treatment_type ? null : bars("What they test", c.kinds, KINDS, k => ({ treatment_type: k })), data.view.phase ? null : bars("Phase", c.phases, PHASES, k => ({ phase: [k] }))].filter(Boolean);
-  if (charts.length) box.append(el("div", { class: "charts" }, charts));
-  if (c.read < c.total) box.append(el("p", { class: "small" }, `Bars cover the first ${c.read.toLocaleString("en-GB")} trials.`));
+  const more = el("details", narrowScreen.matches ? {} : { open: "" }, el("summary", {}, "What these trials cover"));  // closed on a phone, so the first trial is on screen
+  if (charts.length) { more.append(el("div", { class: "charts" }, charts)); box.append(more); }
+  if (charts.length && c.read < c.total) more.append(el("p", { class: "small" }, `Bars cover the first ${c.read.toLocaleString("en-GB")} trials.`));
 }
 function list() {
   const { studies, total, place, instead } = state.data, box = $("#results");
@@ -231,8 +271,8 @@ function list() {
 
 /* Study panel */
 async function open(id, navigate = true) {
-  if (navigate) remember("push", id);
-  const request = ++state.request, panel = $("#panel"); state.panel = id; state.focus = document.activeElement; panel.hidden = false; panel.scrollTop = 0; highlight(id);
+  if (navigate) history[(history.state?.panel ? "replace" : "push") + "State"]({ key: state.key, panel: id }, "", address());
+  const request = ++state.request, panel = $("#panel"); if (!state.panel) state.focus = document.activeElement; state.panel = id; panel.hidden = false; panel.scrollTop = 0; highlight(id);
   const close = el("button", { class: "close", onclick: () => closePanel(true) }, "Close");
   panel.replaceChildren(close, el("p", { class: "wait" }, "Loading the record")); close.focus();
   try {
@@ -243,9 +283,9 @@ async function open(id, navigate = true) {
     const sites = [...s.sites].sort((a, b) => far(a) - far(b)), line = x => el("li", {}, [x.facility, x.city, x.country].filter(Boolean).join(", "));
     panel.replaceChildren(...[close, el("p", { class: "small" }, `${STATUS[s.status] || s.status} · ${ages(s)}`), el("h2", {}, s.title),
       el("div", { class: "acts" }, el("button", { onclick: e => involve(id, e.target) }, "What would it involve?"), el("a", { href: s.url, target: "_blank", rel: "noopener" }, "Official record")), el("div", { id: "involve", "aria-live": "polite" }),
-      el("h3", {}, "Summary"), el("p", { class: "text" }, s.summary),
+      el("h3", {}, "Summary"), record(s.summary),
       s.interventions.length ? [el("h3", {}, "What is tested"), el("ul", {}, s.interventions.map(i => el("li", {}, i.name)))] : null,
-      s.criteria ? [el("h3", {}, "Who can take part"), el("details", {}, el("summary", {}, "Read the full criteria"), el("p", { class: "text" }, s.criteria))] : null,
+      s.criteria ? [el("h3", {}, "Who can take part"), el("details", {}, el("summary", {}, "Read the full criteria"), record(s.criteria))] : null,
       sites.length ? [el("h3", {}, at ? `Sites, nearest to ${at.city} first` : "Sites"), el("ul", {}, sites.slice(0, 6).map(line)), sites.length > 6 ? el("details", {}, el("summary", {}, `All ${sites.length} sites`), el("ul", {}, sites.slice(6).map(line))) : null] : null].flat().filter(Boolean));
   } catch (e) { if (request === state.request && state.panel === id) panel.replaceChildren(close, el("p", {}, e.message)); }
 }
@@ -260,8 +300,8 @@ async function involve(id, button) {  // the answer stays with the trial, so the
 }
 function closePanel(navigate = false) {
   const was = state.panel; state.panel = null; state.request++; $("#panel").hidden = true; highlight();
-  if (navigate && was) { focusAfterBack = state.focus?.dataset.id || null; history.back(); }
-  else if (state.focus?.isConnected) state.focus.focus();
+  if (was && state.focus?.isConnected) state.focus.focus({ preventScroll: true });
+  if (navigate && history.state?.panel) history.back();
 }
 
 /* Map */
@@ -278,9 +318,11 @@ map.on("style.load", () => {
   map.on("click", "sites", e => open(e.features[0].properties.id));
   map.on("mouseenter", "sites", () => map.getCanvas().style.cursor = "pointer"); map.on("mouseleave", "sites", () => map.getCanvas().style.cursor = "");
   ready = true; if (state.data) draw();
+  if (narrowScreen.matches) document.querySelector(".maplibregl-ctrl-attrib")?.classList.remove("maplibregl-compact-show");  // the credit stays behind its button
 });
 function draw() {
-  map.resize();  // the map starts inside a hidden section, so it has no size until the first result
+  if (!$("#right").offsetWidth) return;  // hidden behind the chat on a phone, and drawn when it is shown
+  state.drawn = state.data; map.resize();  // the map starts inside a hidden section, so it has no size until the first result
   state.pins.forEach(p => p.remove()); state.pins = [];
   const { studies, place } = state.data;
   $("#legend").textContent = studies.length ? (place ? "Numbers match the list. Dots are other sites" : "Each dot is a study site") : "";
@@ -295,7 +337,7 @@ function draw() {
     studies.slice(0, 10).forEach((s, i) => { if (s.near) { const k = `${s.near.lon},${s.near.lat}`; spots.set(k, [...(spots.get(k) || []), [i + 1, s.nct_id]]); } });
     for (const [k, on] of spots) {
       const at = k.split(",").map(Number), ids = on.map(x => x[1]);
-      state.pins.push(new maplibregl.Marker({ element: el("button", { class: "pin", "data-ids": ids.join(" "), title: "Open", onclick: () => open(ids[0]) }, on.map(x => x[0]).join(", ")), offset: [0, -20] }).setLngLat(at).addTo(map));
+      state.pins.push(new maplibregl.Marker({ element: el("button", { class: "pin", "data-ids": ids.join(" "), title: "Open", onclick: () => open(ids[0]) }, on.slice(0, 3).map(x => x[0]).join(", ") + (on.length > 3 ? ` +${on.length - 3}` : "")), offset: [0, -20] }).setLngLat(at).addTo(map));
       bounds.extend(at);
     }
     bounds.extend([place.lon, place.lat]);
@@ -309,21 +351,25 @@ function highlight(id) {
 }
 
 /* Start */
-document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => tab(b.dataset.tab)); tab("chat");
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => { if (state.panel) closePanel(true); tab(b.dataset.tab); }); tab("chat");
+narrowScreen.onchange = () => { if (state.data) draw(); };
 document.querySelectorAll(".ask").forEach(f => f.onsubmit = e => { e.preventDefault(); const input = f.querySelector("input"), text = input.value.trim(); if (text.length > 2 && !state.busy) { input.value = ""; ask(text); } });
 $("#examples").append(...EXAMPLES.map(t => el("button", { class: "pill", onclick: () => ask(t) }, t)));
 document.addEventListener("keydown", e => { if (e.key === "Escape" && state.panel) closePanel(true); });
-addEventListener("popstate", async e => {
-  const stored = e.state?.key && (saved.get(e.state.key) || JSON.parse(sessionStorage.getItem("trial-desk:" + e.state.key) || "null"));
-  if (stored) restore(stored); else restore({ view: null, data: null, history: [], last: null, shown: 20, thread: "" });
-  if (e.state?.panel) await open(e.state.panel, false);
-  else if (focusAfterBack) { document.querySelector(`[data-id="${focusAfterBack}"]`)?.focus(); focusAfterBack = null; }
+async function load() {  // the step that the browser is on: kept in this tab, or searched again from the address
+  const at = history.state, kept = at?.key && (saved.get(at.key) || JSON.parse(sessionStorage.getItem("trial-desk:" + at.key) || "null"));
+  state.key = at?.key || null;
+  if (kept) restore(kept);
+  else {
+    restore({ thread: "" });
+    if (location.hash.length > 1) try { state.view = JSON.parse(decodeURIComponent(location.hash.slice(1))); document.body.classList.remove("start"); await change({}, false); } catch { restore({ thread: "" }); }
+    if (!state.data) restore({ thread: "" });
+    remember("replace");
+  }
+  if (at?.panel) await open(at.panel, false);
+}
+addEventListener("popstate", e => {
+  if (!e.state?.key || e.state.key !== state.key) { state.run?.abort(); state.search++; setBusy(false); return load(); }
+  if (e.state.panel) open(e.state.panel, false); else if (state.panel) closePanel();  // only the trial changes, so the list stays where it was
 });
-(async function start() {
-  const stored = history.state?.key && (saved.get(history.state.key) || JSON.parse(sessionStorage.getItem("trial-desk:" + history.state.key) || "null"));
-  if (stored) { restore(stored); if (history.state.panel) await open(history.state.panel, false); return; }
-  if (location.hash.length > 1) try {
-    state.view = JSON.parse(decodeURIComponent(location.hash.slice(1))); document.body.classList.remove("start"); await change({}, false); remember("replace");
-  } catch { restore({ view: null, data: null, history: [], thread: "" }); remember("replace"); }
-  else remember("replace");
-})();
+load();

@@ -139,7 +139,7 @@ Python 3.11 or later. The command line has no runtime dependencies. The page nee
 
 ```
 pip install -e ".[test]"
-pytest -q                               # 125 tests, no network
+pytest -q                               # 151 tests, no network
 trial-desk eval --planner keyword       # the baseline table above
 trial-desk ask "List the top 3 completed trials for malaria"
 trial-desk check-gold                   # 33 live registry calls; add --cases evals/heldout.jsonl for 47 more
